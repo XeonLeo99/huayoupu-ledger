@@ -32,7 +32,7 @@ class LedgerWebBridge(private val activity: MainActivity) {
     private val app get() = activity.ledger
 
     @JavascriptInterface
-    fun snapshot(): String = buildSnapshot().toString()
+    fun snapshot(): String = synchronized(app.store) { buildSnapshot().toString() }
 
     @JavascriptInterface
     fun setMonthlyBudget(amount: String): String = try {
@@ -69,8 +69,9 @@ class LedgerWebBridge(private val activity: MainActivity) {
     } catch(_:Exception) { failure("更多账单读取失败，请重试").toString() }
 
     @JavascriptInterface
-    fun snapshotView(month:String,search:String,limit:Int,direction:String,known:String):String =
+    fun snapshotView(month:String,search:String,limit:Int,direction:String,known:String):String = synchronized(app.store) {
         snapshotViewData(month,search,limit,direction,known).toString()
+    }
 
     private fun snapshotViewData(month:String,search:String,limit:Int,direction:String,known:String):JSONObject = try {
         val read=LedgerReadView(app.store)
@@ -161,10 +162,12 @@ class LedgerWebBridge(private val activity: MainActivity) {
             })
         }
         val channels = JSONObject()
-        listOf(ChannelSettings.Channel.OCR).forEach { channel ->
+        listOf(ChannelSettings.Channel.OCR,ChannelSettings.Channel.NOTIFICATION).forEach { channel ->
             val state = JSONObject()
                 .put("enabled", app.channels.enabled(channel))
                 .put("permitted", app.channels.permitted(channel))
+            if(channel==ChannelSettings.Channel.NOTIFICATION)
+                state.put("connected",net.ankio.ledger.capture.PaymentNotificationService.connected)
             channels.put(channel.key, state)
         }
         val accounts = JSONArray()
@@ -217,35 +220,39 @@ class LedgerWebBridge(private val activity: MainActivity) {
 
     @JavascriptInterface
     fun recordDetails(id:Long):String = try {
-        val record=requireNotNull(app.store.get(id)) { "账单已不存在" }
-        val ids=setOf(id);val owners=app.store.availableScreenshotOwners(ids)
-        val iconKey=app.store.merchantIconKeys(ids)[id]
-        val task=app.tasks.metadataForRecords(ids).optJSONObject(0)
-        JSONObject().put("ok",true).put("record",JSONObject().put("id",id).put("uid",record.uid)
-            .put("hasScreenshot",app.store.screenshotIds(owners,ids).contains(id)).put("historyRevision",app.store.historyRevisions(owners,ids)[id]?:"")
-            .put("hasMerchantIcon",iconKey!=null).put("merchantIconKey",iconKey?:JSONObject.NULL)
-            .put("merchantIconRevision",iconKey?.let { app.store.merchantIconAsset(it)?.contentHashCode() }?:0)
-            .put("captureMode",if(task?.optString("origin")?.startsWith("payment_auto:")==true)"page" else "")
-            .put("refundCandidateCount",if(record.bill.refund!=null&&record.state==RecordState.REVIEW)app.store.refundCandidates(id).size else 0)
-            .put("merchant",record.bill.merchant).put("category",record.bill.category)
-            .put("requiresReimbursement",record.requiresReimbursement).put("accountUid",record.accountUid?:JSONObject.NULL)
-            .put("tags",JSONArray(BillTags.encode(record.tags))).put("note",record.note).put("amountCents",record.bill.amountCents?:JSONObject.NULL).put("direction",record.bill.direction?.name?:JSONObject.NULL)
-            .put("occurredAt",record.bill.occurredAt).put("state",record.state.name).put("source",record.capture.source.name)
-            .put("paymentProvider",paymentProvider(record.capture)?:JSONObject.NULL)
-            .put("refund",record.bill.refund?.let { JSONObject().put("provider",it.provider).put("originalAmountCents",it.originalAmountCents).put("refundedCents",it.refundedCents).put("mode",it.mode).put("refundId",it.refundId?:JSONObject.NULL) }?:JSONObject.NULL))
-            .put("rawText",record.capture.text).put("history",JSONArray().apply {
-            app.store.captureHistory(id).forEach { item ->
-                put(JSONObject().put("sequence",item.sequence).put("at",item.at).put("kind",item.kind)
-                    .put("amountCents",item.amountCents?:JSONObject.NULL).put("refundedCents",item.refundedCents)
-                    .put("rawText",item.rawText).put("hasScreenshot",item.hasScreenshot)
-                    .put("screenshotUrl",if(item.hasScreenshot)"/record-history/$id/${item.sequence}.jpg" else JSONObject.NULL))
-            }
-        }).toString()
+        synchronized(app.store) {
+            val record=requireNotNull(app.store.get(id)) { "账单已不存在" }
+            val ids=setOf(id);val owners=app.store.availableScreenshotOwners(ids)
+            val iconKey=app.store.merchantIconKeys(ids)[id]
+            val task=app.tasks.metadataForRecords(ids).optJSONObject(0)
+            JSONObject().put("ok",true).put("record",JSONObject().put("id",id).put("uid",record.uid)
+                .put("hasScreenshot",app.store.screenshotIds(owners,ids).contains(id)).put("historyRevision",app.store.historyRevisions(owners,ids)[id]?:"")
+                .put("hasMerchantIcon",iconKey!=null).put("merchantIconKey",iconKey?:JSONObject.NULL)
+                .put("merchantIconRevision",iconKey?.let { app.store.merchantIconAsset(it)?.contentHashCode() }?:0)
+                .put("captureMode",if(task?.optString("origin")?.startsWith("payment_auto:")==true)"page" else "")
+                .put("refundCandidateCount",if(record.bill.refund!=null&&record.state==RecordState.REVIEW)app.store.refundCandidates(id).size else 0)
+                .put("merchant",record.bill.merchant).put("category",record.bill.category)
+                .put("requiresReimbursement",record.requiresReimbursement).put("accountUid",record.accountUid?:JSONObject.NULL)
+                .put("tags",JSONArray(BillTags.encode(record.tags))).put("note",record.note).put("amountCents",record.bill.amountCents?:JSONObject.NULL).put("direction",record.bill.direction?.name?:JSONObject.NULL)
+                .put("occurredAt",record.bill.occurredAt).put("state",record.state.name).put("source",record.capture.source.name)
+                .put("paymentProvider",paymentProvider(record.capture)?:JSONObject.NULL)
+                .put("refund",record.bill.refund?.let { JSONObject().put("provider",it.provider).put("originalAmountCents",it.originalAmountCents).put("refundedCents",it.refundedCents).put("mode",it.mode).put("refundId",it.refundId?:JSONObject.NULL) }?:JSONObject.NULL))
+                .put("rawText",record.capture.text).put("history",JSONArray().apply {
+                app.store.captureHistory(id).forEach { item ->
+                    put(JSONObject().put("sequence",item.sequence).put("at",item.at).put("kind",item.kind)
+                        .put("amountCents",item.amountCents?:JSONObject.NULL).put("refundedCents",item.refundedCents)
+                        .put("rawText",item.rawText).put("hasScreenshot",item.hasScreenshot)
+                        .put("screenshotUrl",if(item.hasScreenshot)"/record-history/$id/${item.sequence}.jpg" else JSONObject.NULL))
+                }
+            }).toString()
+        }
     } catch(_:Exception) { failure("账单详情读取失败，请重试").toString() }
 
     @JavascriptInterface
     fun billLabels():String = try {
-        JSONObject().put("ok",true).put("tags",JSONArray(net.ankio.ledger.data.BillReports(app.store).labels())).toString()
+        synchronized(app.store) {
+            JSONObject().put("ok",true).put("tags",JSONArray(net.ankio.ledger.data.BillReports(app.store).labels())).toString()
+        }
     } catch(_:Exception) { failure("标签读取失败，请重试").toString() }
 
     @JavascriptInterface
@@ -272,7 +279,9 @@ class LedgerWebBridge(private val activity: MainActivity) {
     @JavascriptInterface
     fun categoryRecords(month:String,category:String,direction:String,offset:Int):String = try {
         checkInput(category.length<=1024,"分类无效")
-        LedgerReadView(app.store).records(month,offset=offset,direction=direction,category=category).put("ok",true).toString()
+        synchronized(app.store) {
+            LedgerReadView(app.store).records(month,offset=offset,direction=direction,category=category).put("ok",true).toString()
+        }
     } catch(_:Exception) { failure("明细读取失败").toString() }
 
     @JavascriptInterface
@@ -286,7 +295,9 @@ class LedgerWebBridge(private val activity: MainActivity) {
     @JavascriptInterface
     fun statisticsRecords(month:String,category:String,direction:String,offset:Int,reimbursement:String):String = try {
         checkInput(category.length<=1024,"分类无效")
-        LedgerReadView(app.store).records(month,offset=offset,direction=direction,category=category,reimbursement=reimbursement,statistical=true).put("ok",true).toString()
+        synchronized(app.store) {
+            LedgerReadView(app.store).records(month,offset=offset,direction=direction,category=category,reimbursement=reimbursement,statistical=true).put("ok",true).toString()
+        }
     } catch(_:Exception) { failure("明细读取失败，请重试").toString() }
 
     @JavascriptInterface
@@ -370,13 +381,15 @@ class LedgerWebBridge(private val activity: MainActivity) {
     @JavascriptInterface
     fun refundCandidates(id: Long): String = try {
         checkInput(id in 1..MAX_SAFE_INTEGER, "账单编号无效")
-        val candidates = JSONArray()
-        app.store.refundCandidates(id).forEach { record ->
-            candidates.put(JSONObject().put("id", record.id).put("merchant", record.bill.merchant)
-                .put("occurredAt", record.bill.occurredAt).put("amountCents", record.bill.amountCents ?: JSONObject.NULL)
-                .put("originalAmountCents", record.bill.refund?.originalAmountCents ?: record.bill.amountCents ?: JSONObject.NULL))
+        synchronized(app.store) {
+            val candidates = JSONArray()
+            app.store.refundCandidates(id).forEach { record ->
+                candidates.put(JSONObject().put("id", record.id).put("merchant", record.bill.merchant)
+                    .put("occurredAt", record.bill.occurredAt).put("amountCents", record.bill.amountCents ?: JSONObject.NULL)
+                    .put("originalAmountCents", record.bill.refund?.originalAmountCents ?: record.bill.amountCents ?: JSONObject.NULL))
+            }
+            JSONObject().put("ok", true).put("candidates", candidates).toString()
         }
-        JSONObject().put("ok", true).put("candidates", candidates).toString()
     } catch (error: Exception) {
         failure(error.message ?: "无法读取原账单，请重试").toString()
     }
@@ -384,9 +397,12 @@ class LedgerWebBridge(private val activity: MainActivity) {
     @JavascriptInterface
     fun confirmRefund(pendingId: Long, targetId: Long): String = try {
         checkInput(pendingId in 1..MAX_SAFE_INTEGER && targetId in 1..MAX_SAFE_INTEGER, "账单编号无效")
-        val saved = app.store.confirmRefund(pendingId, targetId)
-        app.tasks.reassignRecord(pendingId, saved.record.id)
-        app.changed()
+        val saved = synchronized(app.store) {
+            app.store.confirmRefund(pendingId, targetId).also {
+                app.tasks.reassignRecord(pendingId, it.record.id)
+                app.changed()
+            }
+        }
         JSONObject().put("ok", true).put("id", saved.record.id).put("updated", saved.updated).toString()
     } catch (error: Exception) {
         failure(error.message ?: "退款关联失败，请重新核对原账单").toString()
@@ -416,8 +432,11 @@ class LedgerWebBridge(private val activity: MainActivity) {
     @JavascriptInterface
     fun undoDelete(id:Long):String = try {
         checkInput(id in 1..MAX_SAFE_INTEGER,"账单编号无效")
-        checkInput(app.store.undoDelete(id),"撤销时间已过")
-        app.changed();JSONObject().put("ok",true).toString()
+        synchronized(app.store) {
+            checkInput(app.store.undoDelete(id),"撤销时间已过")
+            app.changed()
+        }
+        JSONObject().put("ok",true).toString()
     } catch(error:Exception) { failure(error.message?:"撤销失败，请重试").toString() }
 
     @JavascriptInterface
@@ -508,7 +527,7 @@ class LedgerWebBridge(private val activity: MainActivity) {
     @JavascriptInterface
     fun accountDetails(uid:String,month:String,filter:String,offset:Int):String=try {
         checkInput(uid.length==36,"账户标识无效")
-        AccountDetailReadView(app.store).query(uid,month,filter,offset).put("ok",true).toString()
+        synchronized(app.store) { AccountDetailReadView(app.store).query(uid,month,filter,offset).put("ok",true).toString() }
     }catch(error:Exception){failure(error.message?:"账户明细读取失败，请重试").toString()}
 
     private fun transferJson(value:AccountTransfer)=JSONObject().put("uid",value.uid).put("fromUid",value.fromUid)

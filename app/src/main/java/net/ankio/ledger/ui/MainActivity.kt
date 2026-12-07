@@ -334,9 +334,59 @@ class MainActivity : Activity() {
         },if(selected==LedgerCsvExport.Format.QIANJI)CSV_QIANJI_REQUEST else CSV_GENERAL_REQUEST)
     }
     fun importBills() { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-        type="*/*";putExtra(Intent.EXTRA_MIME_TYPES,arrayOf("text/csv","text/comma-separated-values","application/csv","application/octet-stream"))
+        type="*/*";putExtra(Intent.EXTRA_MIME_TYPES,arrayOf("text/csv","text/comma-separated-values","application/csv","application/vnd.ms-excel","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","application/zip","application/octet-stream"))
         addCategory(Intent.CATEGORY_OPENABLE)
     }, CSV_IMPORT_REQUEST) }
+
+    private fun readBillFile(uri:android.net.Uri,password:CharArray?=null) {
+        uiScope.launch {
+            dispatch("fileOperation",JSONObject.quote("正在检查账单文件"))
+            try {
+                val (document,preview)=withContext(Dispatchers.IO) {
+                    val document=(contentResolver.openInputStream(uri) ?: error("无法读取文件")).use {
+                        PaymentBillFile.read(it,password)
+                    }
+                    document to LedgerCsvImport.preview(ledger.store,document)
+                }
+                previewBills(document,preview)
+            } catch(cancelled:CancellationException) {
+                throw cancelled
+            } catch(error:PaymentBillFile.PasswordRequired) {
+                showBillPassword(uri,error.retry)
+            } catch(error:Exception) {
+                message(if(error is IllegalArgumentException) error.message?.take(100) ?: "账单格式无效" else "账单文件无法读取，请检查格式")
+            } finally {
+                password?.fill('\u0000')
+                dispatch("fileOperation","null")
+            }
+        }
+    }
+
+    private fun showBillPassword(uri:android.net.Uri,retry:Boolean) {
+        if(isDestroyed || isFinishing)return
+        csvPreviewSheet?.dismiss()
+        val sheet=MintDialog(this,"输入账单解压密码",if(retry)"密码不正确，请检查后重试" else "密码仅用于在本机解压")
+        csvPreviewSheet=sheet
+        val input=android.widget.EditText(this).apply {
+            hint="解压密码"
+            inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO
+            isSaveEnabled=false
+        }
+        sheet.content.addView(input)
+        sheet.dialog.setOnDismissListener {
+            input.text.clear()
+            if(csvPreviewSheet===sheet)csvPreviewSheet=null
+        }
+        sheet.action("解压并预览",true) {
+            if(input.length()==0) { input.error="请输入解压密码"; return@action }
+            val password=CharArray(input.length()) { input.text[it] }
+            input.text.clear()
+            sheet.dismiss()
+            readBillFile(uri,password)
+        }
+        sheet.show()
+    }
 
     private fun previewBills(document:LedgerCsvImport.Document,preview:LedgerCsvImport.Preview) {
         if(isDestroyed || isFinishing)return
@@ -346,6 +396,7 @@ class MainActivity : Activity() {
         sheet.dialog.setOnDismissListener { if(csvPreviewSheet===sheet)csvPreviewSheet=null }
         sheet.content.addView(sheet.text("共 ${preview.total} 笔 · 可导入 ${preview.ready} 笔",20,MintDialog.INK,true))
         sheet.content.addView(sheet.text("重复 ${preview.duplicates} 笔 · 无效 ${preview.errors.size} 笔",14,MintDialog.MUTED).apply { setPadding(0,sheet.dp(8),0,sheet.dp(8)) })
+        if(preview.review>0)sheet.content.addView(sheet.text("其中 "+preview.review+" 笔与已有账单相近，导入后待确认",14,MintDialog.MUTED))
         for(record in preview.samples)sheet.content.addView(sheet.text("${java.text.SimpleDateFormat("yyyy-MM-dd",java.util.Locale.ROOT).format(java.util.Date(record.bill.occurredAt))}  ${record.bill.merchant.take(20)}  ${if(record.bill.direction==net.ankio.ledger.core.Direction.INCOME)"收入" else "支出"} ¥${net.ankio.ledger.core.Money.display(record.bill.amountCents!!)}",13,MintDialog.INK))
         if(preview.errors.isNotEmpty()) {
             sheet.label("以下无效行将跳过")
@@ -359,7 +410,7 @@ class MainActivity : Activity() {
                 dispatch("fileOperation",JSONObject.quote("正在导入账单"))
                 try {
                     val result=withContext(Dispatchers.IO) { ensureActive();LedgerCsvImport.apply(ledger.store,document) }
-                    ledger.changed();message("已导入 ${result.imported} 笔，跳过 ${result.duplicates+result.invalid} 笔")
+                    ledger.changed();message("已导入 "+result.imported+" 笔，跳过 "+(result.duplicates+result.invalid)+" 笔"+if(result.review>0)"，其中 "+result.review+" 笔待确认" else "")
                 } catch(cancelled:CancellationException) { throw cancelled }
                 catch(_:Exception) { message("导入失败，账单未修改") }
                 finally { dispatch("fileOperation","null") }
@@ -381,18 +432,7 @@ class MainActivity : Activity() {
         if (resultCode!=RESULT_OK) return
         val uri=data?.data ?: return
         when(requestCode) {
-            CSV_IMPORT_REQUEST -> uiScope.launch {
-                dispatch("fileOperation",JSONObject.quote("正在检查 CSV"))
-                try {
-                    val result=withContext(Dispatchers.IO) {
-                        val document=(contentResolver.openInputStream(uri) ?: error("无法读取文件")).use { LedgerCsvImport.read(it) }
-                        document to LedgerCsvImport.preview(ledger.store,document)
-                    }
-                    previewBills(result.first,result.second)
-                } catch(cancelled:CancellationException) { throw cancelled }
-                catch(error:Exception) { message(error.message?.take(70) ?: "CSV 无法读取，请检查格式") }
-                finally { dispatch("fileOperation","null") }
-            }
+            CSV_IMPORT_REQUEST -> readBillFile(uri)
             DIAGNOSTICS_REQUEST -> uiScope.launch {
                 try {
                     withContext(Dispatchers.IO) {
@@ -443,15 +483,22 @@ class MainActivity : Activity() {
         }
     }
     fun changeChannel(key: String, enabled: Boolean) {
-        val channel = ChannelSettings.Channel.entries.firstOrNull { it.key == key && it == ChannelSettings.Channel.OCR } ?: return
+        val channel = ChannelSettings.Channel.entries.firstOrNull { it.key == key && it in setOf(ChannelSettings.Channel.OCR,ChannelSettings.Channel.NOTIFICATION) } ?: return
         if (!enabled) { revokeChannel(key); return }
+        if(channel==ChannelSettings.Channel.NOTIFICATION) {
+            MintDialog.confirm(this,"开启支付通知识别？","系统通知使用权允许应用接收通知。花有谱仅在本机筛选支持的支付和银行应用，将匹配到的扣款列为待确认账单。","继续") {
+                if(ledger.channels.permitted(channel))enableChannel(channel) else requestChannelPermission(channel)
+            }
+            return
+        }
         permissionSetup.start(channel)
     }
     private fun requestChannelPermission(channel: ChannelSettings.Channel) {
         pendingChannel = channel
         try {
             when (channel) {
-                ChannelSettings.Channel.PAGE, ChannelSettings.Channel.SMS, ChannelSettings.Channel.NOTIFICATION -> return
+                ChannelSettings.Channel.PAGE, ChannelSettings.Channel.SMS -> return
+                ChannelSettings.Channel.NOTIFICATION -> startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))
                 ChannelSettings.Channel.OCR -> {
                     val component = net.ankio.ledger.capture.captureServiceComponent(this)
                     val detail = Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS")
@@ -484,9 +531,10 @@ class MainActivity : Activity() {
         ledger.changed()
     }
     fun revokeChannel(key: String) {
-        val channel = ChannelSettings.Channel.entries.firstOrNull { it.key == key && it == ChannelSettings.Channel.OCR } ?: return
+        val channel = ChannelSettings.Channel.entries.firstOrNull { it.key == key && it in setOf(ChannelSettings.Channel.OCR,ChannelSettings.Channel.NOTIFICATION) } ?: return
         val name=when(channel) {
             ChannelSettings.Channel.OCR -> "截图识别授权"
+            ChannelSettings.Channel.NOTIFICATION -> "支付通知识别授权"
             else -> return
         }
         val permitted=ledger.channels.permitted(channel)
@@ -506,7 +554,7 @@ class MainActivity : Activity() {
                 ScreenCaptureService.current?.revoke()
                 message("已关闭摇一摇，正在撤销无障碍授权")
             } else try {
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                startActivity(Intent(if(channel==ChannelSettings.Channel.NOTIFICATION) "android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS" else Settings.ACTION_ACCESSIBILITY_SETTINGS))
                 message("请在系统页面关闭对应授权")
             } catch (_: Exception) { message("请在系统设置中关闭对应权限；花有谱已停止此渠道采集") }
         }
@@ -520,12 +568,21 @@ class MainActivity : Activity() {
         sheet.content.addView(sheet.text("打开单笔账单详情，摇一摇即可补录。",14,MintDialog.MUTED).apply { setPadding(0,sheet.dp(10),0,sheet.dp(16)) })
         val recent=ledger.captureHealth.snapshot()
         val successfulAt=recent.optLong("lastSuccessfulAt",0)
-        val recentRecord=recent.optLong("lastSuccessfulRecordId",0).takeIf { it>0 }?.let { ledger.store.get(it) }
-        if(successfulAt>0 && recentRecord?.state==RecordState.POSTED)sheet.content.addView(sheet.text(
-            "最近成功识别  ·  "+java.text.SimpleDateFormat("MM-dd HH:mm",java.util.Locale.ROOT).format(java.util.Date(successfulAt)),13,MintDialog.MUTED).apply { setPadding(0,sheet.dp(10),0,0) })
+        val recentId=recent.optLong("lastSuccessfulRecordId",0)
+        val recentText=if(successfulAt>0 && recentId>0) sheet.text("",13,MintDialog.MUTED).apply {
+            visibility=View.GONE
+            setPadding(0,sheet.dp(10),0,0)
+        }.also(sheet.content::addView) else null
         sheet.action(if(running)"检查后台运行设置" else "检查识别与运行设置",true) { sheet.dismiss();showBackgroundSetup(false) }
         if(ledger.channels.permitted(ChannelSettings.Channel.OCR))sheet.action("关闭并撤销识别授权") { sheet.dismiss();revokeChannel("ocr") }
         sheet.show()
+        if(recentText!=null) uiScope.launch {
+            val posted=withContext(Dispatchers.IO) { ledger.store.get(recentId)?.state==RecordState.POSTED }
+            if(posted && sheet.dialog.isShowing) {
+                recentText.text="最近成功识别  ·  "+java.text.SimpleDateFormat("MM-dd HH:mm",java.util.Locale.ROOT).format(java.util.Date(successfulAt))
+                recentText.visibility=View.VISIBLE
+            }
+        }
     }
     fun configureWechatAuto() {
         val enabled=ledger.channels.wechatAutoConsented()
@@ -545,8 +602,8 @@ class MainActivity : Activity() {
         if(modelPage?.isClosing==true)modelPage?.dismiss(false)
         if(modelPage!=null)return
         val sheet=MintDialog(this,"数据与隐私","截图与账本保存在本机")
-        sheet.content.addView(sheet.text("识别在本机完成，截图不上传。\n\n只检查已授权的交易页面，不读取短信或其他应用通知，不代你操作付款。\n\n自动识别与摇一摇可分别暂停。\n\n卸载或清除数据会删除账本，请先导出备份。",14,MintDialog.INK).apply { setPadding(0,0,0,sheet.dp(14)) })
-        val privacyDetails=sheet.text("账单、账户、分类、备注及新增、修改、删除操作均在本机完成和保存。应用不自动同步完整账本。卸载或清除应用数据会删除本机账本，请主动导出备份。\n\n自动记账、摇一摇和截图导入均在本机识别，无需配置，截图不上传。主动摇动手机或选择图片时取图识别；另外同意并开启支付自动识别后，只会检查你主动选择的应用中的前台付款成功页，先从可读取的节点确认付款成功和单笔金额，再核对当前页面后截图识别。出现输入框、密码或验证提示，或无法确认页面时直接跳过，不用截图来猜测是否成功。摇一摇也不能绕过这层检查。仅自动记录支出，不等待对方确认收款；收入请手动记账、导入截图或主动摇一摇记录。识别成功后直接记账，可在详情中编辑或删除。不会代你点击、收款或支付。识别开始即保存本地任务；识别中、成功、失败均可查看。识别截图会压缩后保存在应用私有目录，用于详情核对。账单与任务共享同一张图片。已关联账单的付款及退款截图随识别历史保留，按第 1 次、第 2 次顺序核对。未关联的成功任务截图默认保留30天，失败截图7天，并按${ScreenshotStore.MAX_BYTES / (1024 * 1024)}MiB容量预算清理；仍被账单历史或待识别任务引用的图片继续保留。清理截图不删除账单、识别历史和商户图标，缺失图片会明确提示。删除最后一个引用后释放图片。完整 ZIP 备份包含账单、识别历史、截图、商户图标、账户及分类，相同图片只保存一次；支持恢复旧版 JSON。账单 CSV 可导出全部月份的已入账收支，通用格式保留商户与订单号，也提供钱迹官方模板格式。失败识别任务不作为账单导出，也不进入完整备份。\n\n此版本不再读取短信和其他应用通知。没有显示前台结果页的后台代扣可能漏记，可打开交易详情后摇一摇补录。暂停自动识别与关闭摇一摇分别生效；撤销无障碍授权会同时停止两种截图功能。",14,MintDialog.MUTED).apply { visibility=View.GONE }
+        sheet.content.addView(sheet.text("账单与识别在本机处理。页面识别与支付通知需要各自授权，应用不读取短信。\n\n卸载或清除数据会删除账本，请先导出备份。",14,MintDialog.INK).apply { setPadding(0,0,0,sheet.dp(14)) })
+        val privacyDetails=sheet.text("账单、账户、分类、备注及新增、修改、删除操作均在本机完成和保存。应用不自动同步完整账本。卸载或清除应用数据会删除本机账本，请主动导出备份。\n\n自动记账、摇一摇和截图导入均在本机识别，无需配置，截图不上传。主动摇动手机或选择图片时取图识别；另外同意并开启支付自动识别后，只会检查你主动选择的应用中的前台付款成功页，先从可读取的节点确认付款成功和单笔金额，再核对当前页面后截图识别。出现输入框、密码或验证提示，或无法确认页面时直接跳过，不用截图来猜测是否成功。摇一摇也不能绕过这层检查。仅自动记录支出，不等待对方确认收款；收入请手动记账、导入截图或主动摇一摇记录。识别成功后直接记账，可在详情中编辑或删除。不会代你点击、收款或支付。识别开始即保存本地任务；识别中、成功、失败均可查看。识别截图会压缩后保存在应用私有目录，用于详情核对。账单与任务共享同一张图片。已关联账单的付款及退款截图随识别历史保留，按第 1 次、第 2 次顺序核对。未关联的成功任务截图默认保留30天，失败截图7天，并按${ScreenshotStore.MAX_BYTES / (1024 * 1024)}MiB容量预算清理；仍被账单历史或待识别任务引用的图片继续保留。清理截图不删除账单、识别历史和商户图标，缺失图片会明确提示。删除最后一个引用后释放图片。完整 ZIP 备份包含账单、识别历史、截图、商户图标、账户及分类，相同图片只保存一次；支持恢复旧版 JSON。账单 CSV 可导出全部月份的已入账收支，通用格式保留商户与订单号，也提供钱迹官方模板格式。失败识别任务不作为账单导出，也不进入完整备份。\n\n支付通知识别需单独开启，仅处理支持的应用发出的扣款通知，提取的账单需经确认。未收到通知的代扣可导入流水，或打开交易详情后摇一摇补录。暂停自动识别与关闭摇一摇分别生效；撤销无障碍授权会同时停止两种截图功能。",14,MintDialog.MUTED).apply { visibility=View.GONE }
         sheet.content.addView(sheet.button("查看完整说明").apply {
             setOnClickListener {
                 val expanded=privacyDetails.visibility!=View.VISIBLE

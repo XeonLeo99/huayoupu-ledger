@@ -98,7 +98,7 @@ jobs:
           arch: x86_64
           profile: pixel_3a
           disable-animations: true
-          script: bash ./gradlew -PledgerAbi=x86_64 '-Pandroid.testInstrumentationRunnerArguments.class=net.ankio.ledger.LicenseDisclosureTest,net.ankio.ledger.ExecutionLogTest,net.ankio.ledger.ocr.LocalModeSettingsTest,net.ankio.ledger.data.LedgerCursorOptimizationTest,net.ankio.ledger.data.LedgerCandidateOptimizationTest,net.ankio.ledger.data.RecognitionRecoveryOptimizationTest,net.ankio.ledger.data.LedgerQuery056Test,net.ankio.ledger.data.AutomaticSupplementTest,net.ankio.ledger.data.RefundPersistenceTest,net.ankio.ledger.data.LedgerIdentity056Test,net.ankio.ledger.data.MerchantEnrichmentTest,net.ankio.ledger.data.LedgerUndo056Test,net.ankio.ledger.data.CaptureSupplementTest,net.ankio.ledger.PaymentRecognitionQueueTest,net.ankio.ledger.PaymentVisitsTest,net.ankio.ledger.BackgroundSettingsSyncTest,net.ankio.ledger.PermissionTrimTest,net.ankio.ledger.CaptureReadinessTest,net.ankio.ledger.CaptureRestoreTest,net.ankio.ledger.RecognitionBannerFallbackTest,net.ankio.ledger.SetupStepsTest,net.ankio.ledger.ocr.IconGeneralityTest,net.ankio.ledger.ocr.LocalHeaderIconTest,net.ankio.ledger.IconLocationRegressionTest,net.ankio.ledger.MerchantIconTest,net.ankio.ledger.ocr.LocalRecognitionClientTest,net.ankio.ledger.data.AccountPostingTest,net.ankio.ledger.data.ChannelDefaultAccountTest,net.ankio.ledger.data.MonthlyBudgetTest,net.ankio.ledger.data.ReimbursementTest,net.ankio.ledger.data.BillReportTest,net.ankio.ledger.data.ReportEvidenceTest,net.ankio.ledger.data.AccountNameTest,net.ankio.ledger.data.RefundBackupTest,net.ankio.ledger.AccountIdentityCurrencyUiTest,net.ankio.ledger.BillReportUiTest' :app:connectedDebugAndroidTest --stacktrace
+          script: bash ./gradlew -PledgerAbi=x86_64 '-Pandroid.testInstrumentationRunnerArguments.class=net.ankio.ledger.LicenseDisclosureTest,net.ankio.ledger.ExecutionLogTest,net.ankio.ledger.ocr.LocalModeSettingsTest,net.ankio.ledger.data.LedgerCursorOptimizationTest,net.ankio.ledger.data.LedgerCandidateOptimizationTest,net.ankio.ledger.data.RecognitionRecoveryOptimizationTest,net.ankio.ledger.data.LedgerQuery056Test,net.ankio.ledger.data.AutomaticSupplementTest,net.ankio.ledger.data.RefundPersistenceTest,net.ankio.ledger.data.LedgerIdentity056Test,net.ankio.ledger.data.MerchantEnrichmentTest,net.ankio.ledger.data.LedgerUndo056Test,net.ankio.ledger.data.CaptureSupplementTest,net.ankio.ledger.data.PaymentBillFileTest,net.ankio.ledger.PaymentRecognitionQueueTest,net.ankio.ledger.PaymentVisitsTest,net.ankio.ledger.BackgroundSettingsSyncTest,net.ankio.ledger.PermissionTrimTest,net.ankio.ledger.CaptureReadinessTest,net.ankio.ledger.CaptureRestoreTest,net.ankio.ledger.RecognitionBannerFallbackTest,net.ankio.ledger.SetupStepsTest,net.ankio.ledger.ocr.IconGeneralityTest,net.ankio.ledger.ocr.LocalHeaderIconTest,net.ankio.ledger.IconLocationRegressionTest,net.ankio.ledger.MerchantIconTest,net.ankio.ledger.ocr.LocalRecognitionClientTest,net.ankio.ledger.data.AccountPostingTest,net.ankio.ledger.data.ChannelDefaultAccountTest,net.ankio.ledger.data.MonthlyBudgetTest,net.ankio.ledger.data.ReimbursementTest,net.ankio.ledger.data.BillReportTest,net.ankio.ledger.data.ReportEvidenceTest,net.ankio.ledger.data.AccountNameTest,net.ankio.ledger.data.RefundBackupTest,net.ankio.ledger.AccountIdentityCurrencyUiTest,net.ankio.ledger.BillReportUiTest' :app:connectedDebugAndroidTest --stacktrace
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -154,22 +154,37 @@ jobs:
               'versionCode': item['versionCode'], 'abi': 'arm64-v8a'
           }, indent=2) + '\n')
           PY
-      - name: Sign trusted master builds
-        if: github.repository == 'AldenHe/huayoupu-ledger' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+      - name: Sign release APK
+        if: github.repository == 'XeonLeo99/huayoupu-ledger' && github.event_name != 'pull_request'
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || 'huiming-ledger' }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
-          test -n "$ANDROID_KEYSTORE_BASE64" && test -n "$ANDROID_KEYSTORE_PASSWORD" || { echo 'Configure the Android signing secrets before publishing master builds.'; exit 1; }
           umask 077
           keystore="$RUNNER_TEMP/huiming-release.p12"
           trap 'rm -f "$keystore" "$RUNNER_TEMP/huiming-aligned.apk"' EXIT
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          if [ "${GITHUB_REF:-}" = "refs/heads/master" ] && [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+            echo "Signing with configured repository keystore."
+          else
+            ANDROID_KEY_ALIAS="ci-release"
+            ANDROID_KEYSTORE_PASSWORD="ci-ephemeral-password"
+            ANDROID_KEY_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
+            keytool -genkeypair -noprompt \
+              -keystore "$keystore" -storetype PKCS12 \
+              -storepass "$ANDROID_KEYSTORE_PASSWORD" -keypass "$ANDROID_KEY_PASSWORD" \
+              -alias "$ANDROID_KEY_ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 3650 \
+              -dname "CN=Huayoupu Ledger CI, OU=Mobile, O=Huayoupu, L=Local, ST=Local, C=CN"
+            echo "Repository signing secrets not set; signed with an ephemeral CI certificate."
+          fi
           unsigned=(ci-artifacts/*-unsigned.apk)
           apk="${unsigned[0]%-unsigned.apk}.apk"
           "$ANDROID_HOME/build-tools/35.0.0/zipalign" -P 16 -f 4 "${unsigned[0]}" "$RUNNER_TEMP/huiming-aligned.apk"
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$keystore" --ks-key-alias huiming-ledger --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEYSTORE_PASSWORD --out "$apk" "$RUNNER_TEMP/huiming-aligned.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD --out "$apk" "$RUNNER_TEMP/huiming-aligned.apk"
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$apk" | tee ci-artifacts/signature.txt
           rm "${unsigned[0]}"
       - name: Record checksum and build provenance

@@ -19,10 +19,11 @@ class ChannelSettings(private val context: Context) {
         edit.apply()
     }
     private val generations = java.util.concurrent.ConcurrentHashMap<Channel, Long>()
-    // Retired keys remain only for decoding old backups; none can request permissions or run.
+    // PAGE and SMS remain for decoding old backups. Notification recognition needs fresh consent.
     enum class Channel(val key: String) { OCR("ocr"), PAGE("page"), SMS("sms"), NOTIFICATION("notification"); val capture get()=this==OCR }
     private val automaticGenerations=java.util.concurrent.ConcurrentHashMap<String,Long>()
     fun captureEnabled()=enabled(Channel.OCR) || automaticEnabled()
+    fun notificationEnabled()=preferences.getBoolean("payment_notification_v1",false)
     fun automaticEnabled()=preferences.getBoolean("automatic_enabled",false)
     fun selectedAutoPackages():Set<String> = preferences.getStringSet("auto_apps_v1",emptySet()).orEmpty().toSet()
         .intersect(net.ankio.ledger.core.PaymentApps.entries.map { it.packageName }.toSet())
@@ -59,18 +60,24 @@ class ChannelSettings(private val context: Context) {
         setAutoPackage("com.tencent.mm",enabled)
         setAutomaticEnabled(enabled)
     }
-    fun enabled(channel: Channel): Boolean = channel == Channel.OCR && preferences.getBoolean(channel.key, false)
+    fun enabled(channel: Channel): Boolean = when(channel) {
+        Channel.OCR -> preferences.getBoolean(channel.key, false)
+        Channel.NOTIFICATION -> notificationEnabled()
+        else -> false
+    }
     @Synchronized fun set(channel: Channel, enabled: Boolean) {
-        if(channel!=Channel.OCR) { preferences.edit().remove(channel.key).apply();return }
+        if(channel!=Channel.OCR && channel!=Channel.NOTIFICATION) { preferences.edit().remove(channel.key).apply();return }
         generations[channel] = generation(channel) + 1
-        preferences.edit().putBoolean(channel.key, enabled).apply()
+        preferences.edit().putBoolean(if(channel==Channel.NOTIFICATION)"payment_notification_v1" else channel.key, enabled).apply()
         (context.applicationContext as? net.ankio.ledger.LedgerApp)?.executionLog?.event(channel.key,"switch",if(enabled)"enabled" else "disabled")
     }
     fun generation(channel: Channel): Long = generations[channel] ?: 0L
     fun status(message: String) { preferences.edit().putString("last_status", message).apply() }
     fun lastStatus(): String = preferences.getString("last_status", "") ?: ""
     fun permitted(channel: Channel): Boolean = when (channel) {
-        Channel.SMS, Channel.NOTIFICATION, Channel.PAGE -> false
+        Channel.SMS, Channel.PAGE -> false
+        Channel.NOTIFICATION -> (context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager)
+            .isNotificationListenerAccessGranted(captureNotificationServiceComponent(context))
         Channel.OCR -> (context.getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager)
             .getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
             .any { ComponentName(it.resolveInfo.serviceInfo.packageName, it.resolveInfo.serviceInfo.name) ==

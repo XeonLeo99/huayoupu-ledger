@@ -65,11 +65,6 @@ object LocalOcrBillParser {
     private val genericMerchantLabel = Regex("^(?:商品|收单机构|付款方备注|收款方备注|转账单号|商户单号|商戶单号|对方|去看看|推荐|广告)$")
     private val digitWhitespace = Regex("(?<=[0-9])\\s+(?=[0-9])")
     private val productLabel = Regex("^(?:商品|商品说明|商品名称|交易说明)[：:]?")
-    private val transportCategory = Regex("ETC|高速|停车|地铁|公交|公共交通|出租|打车|滴滴|加油", RegexOption.IGNORE_CASE)
-    private val diningCategory = Regex("餐厅|餐饮|食堂|饭|咖啡|奶茶|外卖|美食|早餐|火锅")
-    private val householdCategory = Regex("超市|便利店|百货|日用")
-    private val shoppingCategory = Regex("淘宝|京东|拼多多|天猫|购物")
-    private val medicalCategory = Regex("医院|药房|药店|医疗")
 
     fun parse(
         lines: List<LocalOcrLine>,
@@ -376,13 +371,6 @@ object LocalOcrBillParser {
 
     private fun category(lines: List<LocalOcrLine>, merchant: String): String {
         val content = merchant + " " + labeledValues(lines, productLabel).joinToString(" ")
-        return when {
-            transportCategory.containsMatchIn(content) -> "交通出行"
-            diningCategory.containsMatchIn(content) -> "餐饮美食"
-            householdCategory.containsMatchIn(content) -> "日用购物"
-            shoppingCategory.containsMatchIn(content) -> "购物消费"
-            medicalCategory.containsMatchIn(content) -> "医疗健康"
-            else -> "其他"
-        }
+        return MerchantCategory.infer(content)
     }
 }

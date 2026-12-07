@@ -188,7 +188,17 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
     }
 
     /** Read-only resolution for feedback after an already-known capture. */
-    fun matchingIdentity(capture:Capture,bill:ParsedBill):LedgerRecord? = identityMatch(readableDatabase,capture,bill)?.let { get(it.id) }
+    @Synchronized fun matchingIdentity(capture:Capture,bill:ParsedBill):LedgerRecord? = identityMatch(readableDatabase,capture,bill)?.let { get(it.id) }
+
+    /** Narrow indexed lookup for exact duplicates without scanning the whole ledger. */
+    @Synchronized fun findExactDuplicate(capture:Capture,bill:ParsedBill):LedgerRecord? {
+        val txId=bill.transactionId?.takeIf(String::isNotBlank) ?: return null
+        val amount=bill.amountCents ?: return null
+        val direction=bill.direction ?: return null
+        val candidates=query("transaction_id=? AND amount=? AND direction=?",arrayOf(txId,amount.toString(),direction.name))
+        val exact=DuplicateDetector.find(capture,bill,candidates.map { it.existing() }) as? Duplicate.Exact
+        return exact?.id?.let(::get)
+    }
 
     private fun createRefunds(db: SQLiteDatabase) {
         val columns=db.rawQuery("PRAGMA table_info(records)",null).use { c -> buildSet { while(c.moveToNext())add(c.getString(1)) } }
@@ -294,7 +304,7 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
             PRIMARY KEY(direction, name))""")
     }
 
-    fun hasCaptureEvent(key:String):Boolean=readableDatabase.rawQuery("SELECT 1 FROM capture_events WHERE event_key=?",arrayOf(key)).use { it.moveToFirst() }
+    @Synchronized fun hasCaptureEvent(key:String):Boolean=readableDatabase.rawQuery("SELECT 1 FROM capture_events WHERE event_key=?",arrayOf(key)).use { it.moveToFirst() }
 
     @Synchronized fun rememberCaptureEvent(key:String) {
         writableDatabase.insertWithOnConflict("capture_events",null,ContentValues().apply {
@@ -390,7 +400,10 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
                     (capture.receivedAt + 30_000).toString()), null, null, "id DESC")
                 .use { cursor -> buildList { while (cursor.moveToNext()) {
                     val old=read(cursor)
-                    if(!(primaryIssuerConflict && old.bill.transactionId==bill.transactionId) &&
+                    val pendingNotice=old.state==RecordState.REVIEW && old.capture.source==Source.NOTIFICATION
+                    val sharedPaymentId=incomingIdentities.any { it in old.identities }
+                    if((!pendingNotice || capture.source==Source.NOTIFICATION || sharedPaymentId) &&
+                        !(primaryIssuerConflict && old.bill.transactionId==bill.transactionId) &&
                         old.identities.none { oldId->incomingIdentities.any { it.scope==oldId.scope && it.value!=oldId.value } })add(old.existing())
                 } } }
             val detected = DuplicateDetector.find(capture, bill, near)
@@ -402,7 +415,7 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
             if (duplicate is Duplicate.Exact) {
                 val previous = requireNotNull(get(duplicate.id))
                 val promoted=previous.state==RecordState.REVIEW && previous.duplicateId==null && previous.bill.refund==null &&
-                    previous.capture.source in setOf(Source.OCR,Source.IMAGE) && !requireReview && bill.reliable
+                    previous.capture.source in setOf(Source.OCR,Source.IMAGE,Source.NOTIFICATION) && !requireReview && bill.reliable
                 val original=if(promoted)previous.copy(bill=bill,state=RecordState.POSTED,reason=bill.reason,duplicateId=null)
                     else enrichPaymentPresentation(db,previous,capture,bill,merchantIcon)
                 if(promoted)check(db.update("records",values(original),"id=?",arrayOf(original.id.toString()))==1)
@@ -597,6 +610,14 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
         }
         require(amount <= Money.MAX_CENTS) { "金额过大" }
         require(record.bill.direction != null) { "请选择收入或支出" }
+        if(previous?.state==RecordState.REVIEW && previous.capture.source==Source.NOTIFICATION) {
+            val incoming=identities(record)
+            val posted=query("state='POSTED' AND direction=? AND (amount=? OR refund_original=?)",
+                arrayOf(record.bill.direction!!.name,amount.toString(),amount.toString()))
+            require(incoming.isEmpty() || posted.none { old -> old.identities.any { it in incoming } }) {
+                "此交易已入账，请核对后删除通知草稿"
+            }
+        }
         // Category/note edits must not erase the native success-page provenance used by later details.
         val provenance=previous?.takeIf { isAutomaticPayment(it) && it.bill.amountCents==record.bill.amountCents &&
             it.bill.direction==record.bill.direction && it.bill.merchant==record.bill.merchant &&
@@ -646,10 +667,10 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
         return requireNotNull(get(id))
     }
 
-    fun get(id: Long): LedgerRecord? = readableDatabase.query("records", null, "id = ? AND NOT EXISTS(SELECT 1 FROM record_deletions d WHERE d.record_id=records.id)",
+    @Synchronized fun get(id: Long): LedgerRecord? = readableDatabase.query("records", null, "id = ? AND NOT EXISTS(SELECT 1 FROM record_deletions d WHERE d.record_id=records.id)",
         arrayOf(id.toString()), null, null, null).use { if (it.moveToFirst()) read(it) else null }
 
-    fun captureHistory(recordId: Long): List<RecordCaptureHistory> = readableDatabase.query("capture_history", null,
+    @Synchronized fun captureHistory(recordId: Long): List<RecordCaptureHistory> = readableDatabase.query("capture_history", null,
         "record_id=?",arrayOf(recordId.toString()),null,null,"sequence ASC").use { c -> buildList {
         while(c.moveToNext()) {
             fun text(key:String)=c.getString(c.getColumnIndexOrThrow(key))
@@ -860,7 +881,7 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
                     kotlin.math.abs(candidate.bill.occurredAt-bill.occurredAt)<=120_000) }
     }
 
-    fun refundCandidates(pendingId:Long):List<LedgerRecord> {
+    @Synchronized fun refundCandidates(pendingId:Long):List<LedgerRecord> {
         val pending=get(pendingId) ?: return emptyList()
         if(pending.state!=RecordState.REVIEW || !validRefundEvidence(pending.bill))return emptyList()
         return matchingRefundCandidates(pending.capture,pending.bill).filter { it.id!=pendingId }
@@ -1034,38 +1055,38 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
         }
     }
 
-    fun posted(start: Long, end: Long): List<LedgerRecord> = query(
+    @Synchronized fun posted(start: Long, end: Long): List<LedgerRecord> = query(
         "state = ? AND occurred_at >= ? AND occurred_at < ?",
         arrayOf(RecordState.POSTED.name, start.toString(), end.toString()))
 
-    fun pending(): List<LedgerRecord> = query("state = ?", arrayOf(RecordState.REVIEW.name))
-    fun all(): List<LedgerRecord> = query(null, null)
-    internal fun activeRecordIdsByUid():Map<String,Long> = readableDatabase.rawQuery(
+    @Synchronized fun pending(): List<LedgerRecord> = query("state = ?", arrayOf(RecordState.REVIEW.name))
+    @Synchronized fun all(): List<LedgerRecord> = query(null, null)
+    @Synchronized internal fun activeRecordIdsByUid():Map<String,Long> = readableDatabase.rawQuery(
         "SELECT uid,id FROM records r WHERE NOT EXISTS(SELECT 1 FROM record_deletions d WHERE d.record_id=r.id)",null
     ).use { c->buildMap { while(c.moveToNext())put(c.getString(0),c.getLong(1)) } }
-    fun screenshotIds(availableOwners: Set<String> = screenshots.availableOwners(),recordIds:Set<Long>?=null): Set<Long> =
+    @Synchronized fun screenshotIds(availableOwners: Set<String> = screenshots.availableOwners(),recordIds:Set<Long>?=null): Set<Long> =
         readableDatabase.rawQuery("SELECT record_id FROM capture_images"+idFilter(recordIds),null)
             .use { cursor -> buildSet { while (cursor.moveToNext()) { val id=cursor.getLong(0); if(imageOwner(id) in availableOwners)add(id) } } }
 
-    fun merchantIconKeys(recordIds:Set<Long>?=null): Map<Long, String> {
+    @Synchronized fun merchantIconKeys(recordIds:Set<Long>?=null): Map<Long, String> {
         if(recordIds?.isEmpty()==true)return emptyMap()
         return readableDatabase.rawQuery("SELECT l.record_id, l.merchant_key FROM merchant_icons l " +
             "JOIN merchant_icon_assets a ON l.merchant_key = a.merchant_key"+idFilter(recordIds,"l.record_id"), null)
             .use { cursor -> buildMap { while (cursor.moveToNext()) put(cursor.getLong(0), cursor.getString(1)) } }
     }
 
-    fun merchantIconIds(): Set<Long> = merchantIconKeys().keys
+    @Synchronized fun merchantIconIds(): Set<Long> = merchantIconKeys().keys
 
-    fun merchantIconRevisions(recordIds:Set<Long>?=null):Map<String,Int> = readableDatabase.rawQuery(
+    @Synchronized fun merchantIconRevisions(recordIds:Set<Long>?=null):Map<String,Int> = readableDatabase.rawQuery(
         if(recordIds==null)"SELECT merchant_key,image FROM merchant_icon_assets"
         else "SELECT DISTINCT a.merchant_key,a.image FROM merchant_icon_assets a JOIN merchant_icons l ON l.merchant_key=a.merchant_key"+idFilter(recordIds,"l.record_id"),null).use { cursor ->
         buildMap { while(cursor.moveToNext())put(cursor.getString(0),cursor.getBlob(1).contentHashCode()) }
     }
 
-    fun merchantIconAsset(key: String): ByteArray? = readableDatabase.query("merchant_icon_assets", arrayOf("image"),
+    @Synchronized fun merchantIconAsset(key: String): ByteArray? = readableDatabase.query("merchant_icon_assets", arrayOf("image"),
         "merchant_key = ?", arrayOf(key), null, null, null).use { if (it.moveToFirst()) it.getBlob(0) else null }
 
-    fun merchantIcon(id: Long): ByteArray? = readableDatabase.rawQuery("SELECT a.image FROM merchant_icons l " +
+    @Synchronized fun merchantIcon(id: Long): ByteArray? = readableDatabase.rawQuery("SELECT a.image FROM merchant_icons l " +
         "JOIN merchant_icon_assets a ON l.merchant_key = a.merchant_key WHERE l.record_id = ?",
         arrayOf(id.toString())).use { cursor -> if (cursor.moveToFirst()) cursor.getBlob(0) else null }
 
@@ -1158,10 +1179,10 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
 
     companion object { const val UNDO_WINDOW_MS=6_000L }
 
-    fun accounts(): List<LedgerAccount> = readableDatabase.query("accounts", null, null, null,
+    @Synchronized fun accounts(): List<LedgerAccount> = readableDatabase.query("accounts", null, null, null,
         null, null, "id ASC").use { cursor -> buildList { while (cursor.moveToNext()) add(readAccount(cursor)) } }
 
-    fun getAccount(id: Long): LedgerAccount? = readableDatabase.query("accounts", null, "id = ?",
+    @Synchronized fun getAccount(id: Long): LedgerAccount? = readableDatabase.query("accounts", null, "id = ?",
         arrayOf(id.toString()), null, null, null).use { if (it.moveToFirst()) readAccount(it) else null }
 
     @Synchronized
@@ -1201,11 +1222,11 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
         } finally { db.endTransaction() }
     }
 
-    fun defaultAccount(channel:String?=null):LedgerAccount?=AccountPostings.defaultUid(readableDatabase,channel)?.let { uid->
+    @Synchronized fun defaultAccount(channel:String?=null):LedgerAccount?=AccountPostings.defaultUid(readableDatabase,channel)?.let { uid->
         readableDatabase.query("accounts",null,"uid=?",arrayOf(uid),null,null,null).use { if(it.moveToFirst())readAccount(it) else null }
     }
     @Synchronized fun setDefaultAccount(uid:String?)=AccountPostings.setDefault(writableDatabase,uid)
-    fun channelDefaultAccounts():Map<String,String> = AccountPostings.channelDefaults(readableDatabase)
+    @Synchronized fun channelDefaultAccounts():Map<String,String> = AccountPostings.channelDefaults(readableDatabase)
     @Synchronized fun setChannelDefaultAccount(channel:String,uid:String?)=AccountPostings.setChannelDefault(writableDatabase,channel,uid)
     @Synchronized fun setRecordAccount(id:Long,uid:String,accountUid:String?):LedgerRecord {
         val db=writableDatabase;db.beginTransaction()
@@ -1217,7 +1238,7 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
         } finally { db.endTransaction() }
     }
 
-    fun customCategories(): List<CustomCategory> = readableDatabase.query("custom_categories", null,
+    @Synchronized fun customCategories(): List<CustomCategory> = readableDatabase.query("custom_categories", null,
         null, null, null, null, "direction ASC, rowid ASC").use { cursor -> buildList {
         while (cursor.moveToNext()) add(CustomCategory(cursor.getString(cursor.getColumnIndexOrThrow("name")),
             Direction.valueOf(cursor.getString(cursor.getColumnIndexOrThrow("direction")))))

@@ -58,8 +58,8 @@ android {
         applicationId = "net.ankio.ledger"
         minSdk = 30
         targetSdk = 36
-        versionCode = 120
-        versionName = "0.5.114-v6"
+        versionCode = 121
+        versionName = "0.5.115-v6"
         buildConfigField("String", "LOCAL_OCR_ENGINE", "\"paddle-v6-tiny\"")
         buildConfigField("String", "LOCAL_OCR_LABEL", "\"PaddleOCR V6 Tiny\"")
         testInstrumentationRunner = providers.gradleProperty("ledgerTestRunner").getOrElse("androidx.test.runner.AndroidJUnitRunner")
@@ -116,6 +116,7 @@ dependencies {
     implementation(project(":core"))
     implementation(project(":paddle-ocr-sdk"))
     implementation("androidx.core:core-ktx:1.16.0")
+    implementation("net.lingala.zip4j:zip4j:2.11.6")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test:runner:1.6.2")

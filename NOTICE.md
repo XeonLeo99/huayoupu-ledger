@@ -18,6 +18,7 @@
 | OpenCV 4.12.0 minimal | 图片处理 | Apache-2.0；内部 libpng / libjpeg-turbo 保持自身许可 |
 | LLVM libc++ | 原生 C++ 运行库 | Apache-2.0 with LLVM Exceptions 及完整 NDK 通知 |
 | AndroidX、Kotlin/coroutines、Guava ListenableFuture、JetBrains Annotations、JSpecify | 基础运行功能 | 发布者 Apache-2.0 声明及构件内原文 |
+| [Zip4j 2.11.6](https://github.com/srikanth-lingala/zip4j) | 在本机解压账单 ZIP | Apache-2.0 |
 | Font Awesome Free 6.5.2 | CSS 与字体图标 | CSS MIT；woff2 字体 SIL OFL 1.1；SVG/JS 图标 CC BY 4.0 |
 
 当前 V6 不打包 ML Kit。随包 Maven 目录按实际运行坐标过滤，不能将旧 ML Kit 的“65 个组件”作为 V6 数量。生成清单包含坐标、SHA-256 和原文链接，可在“关于 → 许可与第三方声明”离线查看。ONNX 汇总通知也覆盖本精简构建未启用的模块，不以通知出现与否推断实际链接结果。

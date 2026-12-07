@@ -4,6 +4,7 @@ import net.ankio.ledger.core.*
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.nio.ByteBuffer
+import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 import java.text.ParsePosition
 import java.text.SimpleDateFormat
@@ -17,9 +18,9 @@ object LedgerCsvImport {
     private val general = listOf("时间","分类","类型","金额","币种","商户","备注","账单UID","交易订单号","识别来源","来源应用","录入时间","时间来源","原付款金额","已退款金额","退款渠道","退款模式","退款单号","账单状态")
     private val qianji = listOf("时间","分类","二级分类","类型","金额","账户1","账户2","备注","账单标记","手续费","优惠券","标签","账单图片")
     data class RowError(val row:Int, val message:String)
-    data class Document(val format:String, val records:List<LedgerRecord>, val errors:List<RowError>, val totalRows:Int)
-    data class Preview(val format:String, val total:Int, val ready:Int, val duplicates:Int, val errors:List<RowError>, val samples:List<LedgerRecord>)
-    data class Result(val imported:Int, val duplicates:Int, val invalid:Int)
+    data class Document(val format:String, val records:List<LedgerRecord>, val errors:List<RowError>, val totalRows:Int, val paymentStatement:Boolean=false)
+    data class Preview(val format:String, val total:Int, val ready:Int, val duplicates:Int, val errors:List<RowError>, val samples:List<LedgerRecord>, val review:Int=0)
+    data class Result(val imported:Int, val duplicates:Int, val invalid:Int, val review:Int=0)
 
     fun read(input:InputStream):Document {
         val bytes=ByteArrayOutputStream()
@@ -30,45 +31,138 @@ object LedgerCsvImport {
             require(bytes.size()+count<=MAX_BYTES) { "CSV 超过 8 MB，请分批导入" }
             bytes.write(buffer,0,count)
         }
+        val raw=bytes.toByteArray()
         val text=try {
             Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes.toByteArray())).toString().removePrefix("\uFEFF")
-        } catch(_:java.nio.charset.CharacterCodingException) { throw IllegalArgumentException("CSV 编码须为 UTF-8") }
-        val rows=parse(text)
+                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(raw)).toString().removePrefix("\uFEFF")
+        } catch(_:java.nio.charset.CharacterCodingException) {
+            // Older Alipay exports are commonly GBK/GB18030 encoded. Keep strict
+            // decoding so a damaged file is rejected instead of creating garbled bills.
+            try {
+                Charset.forName("GB18030").newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(raw)).toString()
+            } catch(_:Exception) { throw IllegalArgumentException("CSV 编码须为 UTF-8 或 GBK") }
+        }
+        return readRows(parse(text))
+    }
+
+    internal fun readRows(rows:List<List<String>>, spreadsheet:Boolean=false):Document {
         require(rows.isNotEmpty()) { "CSV 没有表头" }
-        val header=rows.first()
-        val own=(header.size==general.size && header.toSet()==general.toSet()) ||
-            (header.size==general.size+1 && header.toSet()==(general+"标签").toSet()) ||
-            (header.size==general.size+2 && header.toSet()==(general+listOf("标签","需要报销")).toSet())
-        val qi=header.size==qianji.size && header.toSet()==qianji.toSet()
-        require(own || qi) { "请选择花有谱通用 CSV 或钱迹 V10 模板" }
+        // Official WeChat exports contain explanatory rows before the header. Find the
+        // first known schema instead of assuming row 1 is the header.
+        val headerIndex=rows.indexOfFirst { row -> isOwnHeader(row) || isQianjiHeader(row) || officialKind(row)!=null }
+        require(headerIndex>=0) { "请选择花有谱、钱迹、微信或支付宝账单 CSV" }
+        val header=rows[headerIndex].map { it.trim().removePrefix("\uFEFF") }
+        val own=isOwnHeader(header)
+        val qi=isQianjiHeader(header)
+        val official=officialKind(header)
+        require(header.filter(String::isNotBlank).distinct().size==header.count(String::isNotBlank)) { "账单表头包含重复列" }
+        require(rows.size-headerIndex-1<=MAX_ROWS) { "最多导入 50000 笔，请分批导入" }
         val records=mutableListOf<LedgerRecord>()
         val errors=mutableListOf<RowError>()
         val occurrences=mutableMapOf<String,Int>()
-        for((index,row) in rows.drop(1).withIndex()) {
+        for((index,row) in rows.drop(headerIndex+1).withIndex()) {
             try {
-                require(row.size==header.size) { "列数与表头不一致" }
-                val fields=header.zip(row).toMap()
-                // Only the two exact, known export schemas are decoded. Arbitrary CSV is never evaluated.
-                val normalized=fields.mapValues { (_,value) -> unescape(value) }
-                val record=if(own)generalRecord(normalized) else {
+                require(row.size==header.size || spreadsheet && row.size<header.size) { "列数与表头不一致" }
+                val fields=header.mapIndexed { column,key -> key to row.getOrElse(column) { "" } }.toMap()
+                val normalized=if(official!=null) fields else fields.mapValues { (_,value) -> unescape(value) }
+                val record=when {
+                    own -> generalRecord(normalized)
+                    official!=null -> officialRecord(normalized,official,occurrences)
+                    else -> {
                     // The file may reorder columns; identity follows the known schema's order.
                     val signature=qianji.joinToString("") { key -> normalized.getValue(key).let { "${it.length}:$it" } }
                     val occurrence=occurrences.getOrDefault(signature,0)
                     occurrences[signature]=occurrence+1
                     qianjiRecord(normalized,UUID.nameUUIDFromBytes(("qianji-v10\u0000$signature\u0000$occurrence").toByteArray()).toString())
+                    }
                 }
                 records.add(record)
             } catch(error:IllegalArgumentException) {
-                errors.add(RowError(index+2,error.message ?: "字段无效"))
+                errors.add(RowError(headerIndex+index+2,error.message ?: "字段无效"))
             }
         }
-        return Document(if(own)"花有谱通用 CSV" else "钱迹 V10 模板",records,errors,rows.size-1)
+        return Document(when {
+            own -> "花有谱通用 CSV"
+            qi -> "钱迹 V10 模板"
+            official == OfficialKind.WECHAT -> "微信官方账单 CSV"
+            else -> "支付宝官方账单 CSV"
+        }.let { if(spreadsheet)it.replace("CSV","XLSX") else it },records,errors,rows.size-headerIndex-1,official!=null)
+    }
+
+    private fun isOwnHeader(header:List<String>):Boolean =
+        (header.size==general.size && header.toSet()==general.toSet()) ||
+            (header.size==general.size+1 && header.toSet()==(general+"标签").toSet()) ||
+            (header.size==general.size+2 && header.toSet()==(general+listOf("标签","需要报销")).toSet())
+
+    private fun isQianjiHeader(header:List<String>):Boolean = header.size==qianji.size && header.toSet()==qianji.toSet()
+
+    private enum class OfficialKind { WECHAT, ALIPAY }
+
+    private fun officialKind(header:List<String>):OfficialKind? {
+        val names=header.map { it.trim().removePrefix("\uFEFF") }.toSet()
+        val wechatRequired=setOf("交易时间","交易对方","收/支","当前状态","交易单号")
+        if (wechatRequired.all(names::contains) && names.any { it=="金额(元)" || it=="金额（元）" }) return OfficialKind.WECHAT
+        val alipayRequired=setOf("交易时间","交易对方","交易订单号")
+        if (alipayRequired.all(names::contains) && names.any { it=="金额" || it=="金额(元)" || it=="金额（元）" }) return OfficialKind.ALIPAY
+        return null
+    }
+
+    private fun officialRecord(
+        f:Map<String,String>, kind:OfficialKind,
+        occurrences:MutableMap<String,Int>
+    ):LedgerRecord {
+        fun field(vararg names:String)=names.firstNotNullOfOrNull { f[it] }.orEmpty()
+        val time=dateOfficial(field("交易时间"))
+        val rawAmount=field("金额(元)","金额（元）","金额").trim()
+        require(rawAmount.isNotBlank()) { "金额为空" }
+        val amount=Money.parseCents(rawAmount.removePrefix("+").removePrefix("-"))
+            ?.takeIf { it>0 } ?: throw IllegalArgumentException("交易金额无效")
+        val direction=when (field("收/支","收/付款","收支").trim()) {
+            "支出","付款" -> Direction.EXPENSE
+            "收入","收款" -> Direction.INCOME
+            else -> throw IllegalArgumentException("仅导入明确标记为收入或支出的交易")
+        }
+        val status=field("当前状态","交易状态").trim()
+        require(status in setOf("支付成功","交易成功","交易完成","收款成功","已收钱","已收款","已到账","转账成功",
+            "已转账","朋友已收钱","已存入零钱","等待确认收货")) { "未确认完成或需要单独核对退款" }
+        val transaction=field("交易单号","交易订单号").trim().removePrefix("'").takeUnless { it.isBlank() || it=="/" || it=="-" }
+        require(transaction==null || transaction.matches(Regex("[A-Za-z0-9_-]{4,160}"))) { "交易单号格式无效" }
+        val merchant=field("交易对方","交易对手","商户").trim().ifBlank { "未命名商户" }
+        val category=field("交易类型","交易分类").trim().ifBlank { "其他" }
+        require(listOf("退款","充值","提现","还款","理财").none { it in category }) { "退款或账户内部流转需要单独核对" }
+        val product=field("商品","商品说明").trim().takeUnless { it=="/" }.orEmpty()
+        val remark=field("备注").trim().takeUnless { it=="/" }.orEmpty()
+        val note=buildList {
+            if(product.isNotBlank()) add("商品：$product")
+            if(remark.isNotBlank()) add(remark)
+            if(status.isNotBlank()) add("状态：$status")
+        }.joinToString("；").also { require(it.length<=500) { "备注超过 500 字" } }
+        val provider=if(kind==OfficialKind.WECHAT) "微信" else "支付宝"
+        val signature=listOf(provider,time,amount,direction,merchant,transaction.orEmpty()).joinToString("\u0000")
+        val occurrence=occurrences.getOrDefault(signature,0)
+        occurrences[signature]=occurrence+1
+        val uid=UUID.nameUUIDFromBytes(("official-csv\u0000$signature\u0000$occurrence").toByteArray()).toString()
+        return LedgerRecord(uid=uid,capture=Capture(Source.MANUAL,provider,""),
+            bill=ParsedBill(amount,direction,merchant,category,time,transaction,true,"",true),
+            state=RecordState.POSTED,note=note)
+    }
+
+    private fun dateOfficial(value:String):Long {
+        val cleaned=value.trim()
+        for(pattern in listOf("yyyy-MM-dd HH:mm:ss","yyyy-MM-dd HH:mm","yyyy/MM/dd HH:mm:ss","yyyy/MM/dd HH:mm")) {
+            val format=SimpleDateFormat(pattern,Locale.ROOT).apply { isLenient=false }
+            val position=ParsePosition(0)
+            val parsed=format.parse(cleaned,position)
+            if(parsed!=null && position.index==cleaned.length && format.format(parsed)==cleaned && parsed.time in 1..4_102_444_800_000L)return parsed.time
+        }
+        throw IllegalArgumentException("交易时间格式不支持")
     }
 
     fun preview(store:LedgerStore,document:Document):Preview=synchronized(store) {
-        val selected=select(store,document.records)
-        Preview(document.format,document.totalRows,selected.size,document.records.size-selected.size,document.errors,selected.take(3))
+        val selected=select(store,document)
+        Preview(document.format,document.totalRows,selected.size,document.records.size-selected.size,document.errors,
+            selected.take(3),selected.count { it.state==RecordState.REVIEW })
     }
 
     /** Recheck under the store monitor: recognition may finish while the preview is open. */
@@ -76,30 +170,46 @@ object LedgerCsvImport {
         val db=store.writableDatabase
         db.beginTransaction()
         try {
-            val selected=select(store,document.records)
+            val selected=select(store,document)
             val count=store.merge(selected)
             db.setTransactionSuccessful()
-            Result(count,document.records.size-count,document.errors.size)
+            Result(count,document.records.size-count,document.errors.size,selected.count { it.state==RecordState.REVIEW })
         } finally { db.endTransaction() }
     }
 
-    private fun select(store:LedgerStore,incoming:List<LedgerRecord>):List<LedgerRecord> {
+    private fun select(store:LedgerStore,document:Document):List<LedgerRecord> {
         val existing=store.all()
         val uids=existing.mapTo(mutableSetOf()) { it.uid }
         fun identities(record:LedgerRecord)=record.identities+TransactionIdentities.from(record.capture,record.bill)
         val byIdentity=mutableMapOf<TransactionIdentity,MutableList<LedgerRecord>>()
         fun index(record:LedgerRecord) { identities(record).distinct().forEach { byIdentity.getOrPut(it) { mutableListOf() }.add(record) } }
         existing.forEach(::index)
-        return incoming.filter { record ->
+        val postedByAmount=if(document.paymentStatement)existing.filter { it.state==RecordState.POSTED }
+            .groupBy { it.bill.direction to (it.bill.refund?.originalAmountCents ?: it.bill.amountCents) } else emptyMap()
+        return document.records.mapNotNull { record ->
             val keys=identities(record)
             val duplicate=keys.flatMap { byIdentity[it].orEmpty() }.distinctBy { it.uid }.any { old ->
                 val oldKeys=identities(old)
-                keys.any { it in oldKeys } && old.bill.amountCents==record.bill.amountCents &&
+                (!document.paymentStatement || old.state==RecordState.POSTED || old.capture.source!=Source.NOTIFICATION) &&
+                    keys.any { it in oldKeys } &&
+                    (if(document.paymentStatement)old.bill.refund?.originalAmountCents ?: old.bill.amountCents else old.bill.amountCents)==record.bill.amountCents &&
                     old.bill.direction==record.bill.direction &&
                     keys.none { key -> oldKeys.any { it.scope==key.scope && it.value!=key.value } }
             }
-            if(record.uid in uids || duplicate)false
-            else { uids.add(record.uid);index(record);true }
+            if(record.uid in uids || duplicate)return@mapNotNull null
+            val nearby=postedByAmount[record.bill.direction to record.bill.amountCents].orEmpty().any { old ->
+                val oldKeys=identities(old)
+                val conflicting=keys.any { key -> oldKeys.any { it.scope==key.scope && it.value!=key.value } }
+                val merchant=MerchantNames.key(record.bill.merchant)
+                !conflicting && merchant!=null && merchant !in setOf("未命名商户","未知商户","其他") &&
+                    merchant==MerchantNames.key(old.bill.merchant) &&
+                    kotlin.math.abs(record.bill.occurredAt-old.bill.occurredAt)<=120_000 &&
+                    (old.bill.timeExplicit || old.capture.source==Source.OCR && DuplicateDetector.identityScope(old.capture)==DuplicateDetector.identityScope(record.capture))
+            }
+            val selected=if(nearby)record.copy(state=RecordState.REVIEW,reason="疑似与已有账单重复，请核对交易时间") else record
+            uids.add(record.uid)
+            index(selected)
+            selected
         }
     }
 
@@ -207,6 +317,7 @@ object LedgerCsvImport {
             } else when(c) {
                 '"' -> { require(cell.isEmpty() && !closed) { "CSV 引号格式错误" };quoted=true }
                 ',' -> addCell()
+                '\t',' ' -> if(!closed)cell.append(c)
                 '\r' -> { require(i<text.length && text[i++]=='\n') { "CSV 换行格式错误" };addRow() }
                 '\n' -> addRow()
                 else -> { require(!closed && c!='\u0000') { "CSV 字段格式错误" };cell.append(c) }

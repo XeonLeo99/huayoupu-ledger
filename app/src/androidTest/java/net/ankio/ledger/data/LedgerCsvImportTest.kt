@@ -145,6 +145,55 @@ class LedgerCsvImportTest {
         }
     }
 
+    @Test fun officialWechatCsvFindsHeaderAfterPreambleAndUsesPaymentIdentity() {
+        val csv="""
+            微信支付账单明细
+            申请时间：2026-10-19
+            交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注
+            2026-10-19 12:01:02,商户消费,美团外卖,订单,支出,23.50,零钱,支付成功,42000000000000000001,M001,
+        """.trimIndent().replace("\n","\r\n")
+        val document=read(csv.toByteArray())
+        assertEquals("微信官方账单 CSV",document.format)
+        assertTrue(document.errors.isEmpty())
+        val record=document.records.single()
+        assertEquals(2350L,record.bill.amountCents)
+        assertEquals("美团外卖",record.bill.merchant)
+        assertEquals("42000000000000000001",record.bill.transactionId)
+        assertEquals("微信",record.capture.origin)
+        assertTrue(record.bill.timeExplicit)
+    }
+
+    @Test fun officialAlipayCsvUsesColumnNamesAndStableUidForRepeatedRows() {
+        val csv="""
+            账单导出说明
+            交易订单号,交易时间,交易分类,交易对方,商品说明,收/付款,金额,交易状态,商家订单号,备注
+            A-100,2026/10/19 12:02:00,餐饮,某餐厅,午餐,支出,-18.00,交易成功,A001,
+        """.trimIndent().replace("\n","\r\n")
+        val first=read(csv.toByteArray())
+        val second=read(csv.toByteArray())
+        assertEquals("支付宝官方账单 CSV",first.format)
+        assertTrue(first.errors.isEmpty())
+        assertEquals(1800L,first.records.single().bill.amountCents)
+        assertEquals("支付宝",first.records.single().capture.origin)
+        assertEquals(first.records.single().uid,second.records.single().uid)
+    }
+
+    @Test fun officialImportKeepsNearPaymentsForReviewUnlessDistinctIdsProveSeparateTransactions() {
+        val document=read(("交易时间,交易对方,收/支,金额(元),当前状态,交易单号\n"+
+            "2026-10-19 12:01:02,示例快递,支出,23.50,支付成功,WX-11111").toByteArray())
+        val imported=document.records.single()
+        for(existingId in listOf(null,"WX-11111","WX-22222")) {
+            val target=store()
+            target.merge(listOf(imported.copy(uid=UUID.randomUUID().toString(),capture=imported.capture.copy(source=Source.OCR),
+                bill=imported.bill.copy(occurredAt=imported.bill.occurredAt-45_000,transactionId=existingId))))
+            val preview=LedgerCsvImport.preview(target,document)
+            assertEquals(if(existingId==null)1 else 0,preview.review)
+            assertEquals(if(existingId=="WX-11111")1 else 0,preview.duplicates)
+            LedgerCsvImport.apply(target,document)
+            assertEquals(if(existingId=="WX-22222")2 else 1,target.all().count { it.state==RecordState.POSTED })
+        }
+    }
+
     @Test fun qianjiPositiveExcludedRowCannotSilentlyBecomeCountedExpense() {
         val encoded=csv(listOf(record().copy(note="普通备注")),LedgerCsvExport.Format.QIANJI).toString(Charsets.UTF_8)
         // The official template's ninth column is the accounting marker.

@@ -80,10 +80,7 @@ class CaptureProcessor(private val app: LedgerApp, private val client: OcrClient
                         val capture=Capture(source,origin,recognized.rawText)
                         // The primary legacy field may still be a Taobao order ID;
                         // resolve an Alipay/WeChat alias through the scoped index first.
-                        val original=recognized.bill?.let { app.store.matchingIdentity(capture,it) } ?: run {
-                            val exact=recognized.bill?.let { bill -> net.ankio.ledger.core.DuplicateDetector.find(capture,bill,app.store.all().map { it.existing() }) } as? net.ankio.ledger.core.Duplicate.Exact
-                            exact?.id?.let(app.store::get)
-                        }
+                        val original=recognized.bill?.let { app.store.matchingIdentity(capture,it) ?: app.store.findExactDuplicate(capture,it) }
                         app.tasks.update(id,"DUPLICATE",recordedMessage(original?.bill?.amountCents ?: recognized.bill?.amountCents),original?.id)
                     }
                     IngestResult.Ignored -> app.tasks.update(id,"NO_BILL","未识别到单笔账单，可换到账单详情页重试")
