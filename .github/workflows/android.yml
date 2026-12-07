@@ -79,6 +79,8 @@ jobs:
           path: .tools/ocr-ab
           key: v6-public-inputs-${{ runner.os }}-${{ hashFiles('third_party/ocr-runtime/config/upstream-lock.json', 'third_party/ocr-runtime/config/paddle-sdk.gradle.kts', 'scripts/prepare-paddle-sdk.py') }}
       - name: Prepare and verify pinned V6 build inputs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: python scripts/prepare-ledger-build.py
       - name: Install SDK
         run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
@@ -136,6 +138,8 @@ jobs:
           path: .tools/ocr-ab
           key: v6-public-inputs-${{ runner.os }}-${{ hashFiles('third_party/ocr-runtime/config/upstream-lock.json', 'third_party/ocr-runtime/config/paddle-sdk.gradle.kts', 'scripts/prepare-paddle-sdk.py') }}
       - name: Build optimized ARM64 release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           python scripts/prepare-ledger-build.py
           sdkmanager 'platforms;android-36' 'build-tools;35.0.0'

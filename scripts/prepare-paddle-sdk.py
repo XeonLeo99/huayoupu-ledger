@@ -9,6 +9,7 @@ import base64
 import hashlib
 import io
 import json
+import os
 import shutil
 import tarfile
 import time
@@ -31,9 +32,13 @@ def sha(data):
 def get(url):
     if args.offline:
         raise RuntimeError(f'Pinned input unavailable in offline cache: {url}')
+    headers = {'User-Agent': 'Huiming-Ledger-Build'}
+    token = os.environ.get('GITHUB_TOKEN') or os.environ.get('GH_TOKEN')
+    if token and url.startswith('https://api.github.com/'):
+        headers['Authorization'] = f'Bearer {token}'
     for attempt in range(3):
         try:
-            request = urllib.request.Request(url, headers={'User-Agent': 'Huiming-Ledger-Build'})
+            request = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(request, timeout=90) as response:
                 return response.read()
         except Exception:
@@ -51,8 +56,12 @@ for item in LOCK['sources']:
     if valid(path, item['sha256']):
         continue
     upstream = 'LICENSE' if item['path'] == 'LICENSE' else 'deploy/ppocr-android/ppocr-sdk/' + item['path']
-    api = f"https://api.github.com/repos/PaddlePaddle/PaddleOCR/contents/{upstream}?ref={LOCK['commit']}"
-    data = base64.b64decode(json.loads(get(api))['content'])
+    raw_url = f"https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/{LOCK['commit']}/{upstream}"
+    try:
+        data = get(raw_url)
+    except Exception:
+        api = f"https://api.github.com/repos/PaddlePaddle/PaddleOCR/contents/{upstream}?ref={LOCK['commit']}"
+        data = base64.b64decode(json.loads(get(api))['content'])
     if sha(data) != item['sha256']:
         raise RuntimeError(f'Source checksum mismatch: {upstream}')
     path.parent.mkdir(parents=True, exist_ok=True)
