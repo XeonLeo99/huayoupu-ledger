@@ -25,6 +25,7 @@ data class LedgerRecord(
     val requiresReimbursement: Boolean = false,
     val accountUid: String? = null,
     val accountEffect: Long = 0,
+    val excludedFromStats: Boolean = false,
 ) {
     fun existing() = ExistingBill(id, capture.source, capture.origin, capture.text,
         bill.amountCents, bill.direction, bill.merchant, bill.occurredAt, bill.transactionId, bill.timeExplicit)
@@ -47,6 +48,7 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
     override fun onOpen(db:SQLiteDatabase) {
         super.onOpen(db)
         if(db.isReadOnly)return
+        AccountPostings.ensureExcludedFromStats(db)
         // Migrate one durable reference before clearing each legacy BLOB; safe to resume after a crash.
         var migratedBytes=0L
         db.rawQuery("SELECT i.record_id,length(i.image),r.received_at FROM capture_images i JOIN records r ON i.record_id=r.id WHERE i.image IS NOT NULL",null).use { c ->
@@ -1327,7 +1329,7 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
                     val appliesToExisting=record.accountUid in existingAccounts
                     val amount=record.bill.amountCents
                     val direction=record.bill.direction
-                    val effect=if(appliesToExisting && record.state==RecordState.POSTED && amount!=null && direction!=null)
+                    val effect=if(appliesToExisting && record.state==RecordState.POSTED && !record.excludedFromStats && amount!=null && direction!=null)
                         AccountPostings.effect(requireNotNull(AccountPostings.account(db,requireNotNull(record.accountUid))).second,
                             amount,direction) else 0L
                     val restored=record.copy(id=0,duplicateId=null,accountEffect=if(appliesToExisting)effect else record.accountEffect)
@@ -1401,6 +1403,7 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
         put("note", r.note);put("tags",BillTags.toStorage(r.tags))
         put("requires_reimbursement",if(r.requiresReimbursement)1 else 0)
         put("account_uid",r.accountUid);put("account_effect",r.accountEffect)
+        put("excluded_from_stats",if(r.excludedFromStats)1 else 0)
         put("transaction_identities",TransactionIdentities.encode(identities(r)))
         put("refund_provider", r.bill.refund?.provider);put("refund_original", r.bill.refund?.originalAmountCents)
         put("refund_amount", r.bill.refund?.refundedCents);put("refund_mode",r.bill.refund?.mode);put("refund_id",r.bill.refund?.refundId)
@@ -1418,6 +1421,7 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
                 number("reliable") == 1L, text("reason"), number("time_explicit") == 1L,
                 optionalText("refund_provider")?.let { RefundInfo(it,number("refund_original"),number("refund_amount"),text("refund_mode"),optionalText("refund_id")) }),
             RecordState.valueOf(text("state")), text("reason"), optionalNumber("duplicate_id"), text("note"),
-            TransactionIdentities.decode(text("transaction_identities")),BillTags.fromStorage(text("tags")),number("requires_reimbursement")==1L,if(c.getColumnIndex("account_uid")>=0)optionalText("account_uid") else null,if(c.getColumnIndex("account_effect")>=0)number("account_effect") else 0)
+            TransactionIdentities.decode(text("transaction_identities")),BillTags.fromStorage(text("tags")),number("requires_reimbursement")==1L,if(c.getColumnIndex("account_uid")>=0)optionalText("account_uid") else null,if(c.getColumnIndex("account_effect")>=0)number("account_effect") else 0,
+            c.getColumnIndex("excluded_from_stats")>=0 && number("excluded_from_stats")==1L)
     }
 }

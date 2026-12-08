@@ -21,6 +21,7 @@ html,body{height:100%;overscroll-behavior:none}body.native-app{background:var(--
 @media(max-width:380px){.donut:before{top:30px;bottom:30px;left:30px;right:30px}.manual-amount{padding:13px 18px 10px}.entry-top{margin-bottom:10px}.entry-import{padding:10px}.entry-number input{height:62px;min-height:62px}.entry-note{margin-top:9px}}
 @media(min-height:820px){.entry-categories{grid-auto-rows:89px}.entry-categories button>span{width:62px;height:62px}}
 .transaction .entry-amount{background:none;border-radius:0}
+.transaction .entry-amount.excluded{color:#71818e}.tag.excluded-tag{background:#eef2f5;color:#556573}
 :root{--record-muted:#71818e}
 .capture-attachment-copy,.capture-expand{display:none}
 .compact-record.screen-import{padding:16px 20px 20px}

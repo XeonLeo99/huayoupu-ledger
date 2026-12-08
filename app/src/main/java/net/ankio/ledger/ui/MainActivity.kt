@@ -471,9 +471,11 @@ class MainActivity : Activity() {
         sheet.dialog.setOnDismissListener { if(csvPreviewSheet===sheet)csvPreviewSheet=null }
         sheet.content.addView(sheet.text("共 ${preview.total} 笔 · 可导入 ${preview.ready} 笔",20,MintDialog.INK,true))
         sheet.content.addView(sheet.text("重复 ${preview.duplicates} 笔 · 无效 ${preview.errors.size} 笔",14,MintDialog.MUTED).apply { setPadding(0,sheet.dp(8),0,sheet.dp(8)) })
-        if(preview.review>0)sheet.content.addView(sheet.text("其中 ${preview.review} 笔（转账/理财/退款或相近账单）导入后待确认，暂不计入收支统计",14,MintDialog.MUTED))
+        if(preview.excluded>0)sheet.content.addView(sheet.text("其中 ${preview.excluded} 笔标记为「不计收支」（保留流水，不计入收支统计与账户余额）",14,MintDialog.MUTED))
+        if(preview.review>0)sheet.content.addView(sheet.text("其中 ${preview.review} 笔（理财/待核对退款或相近账单）导入后待确认，暂不计入收支统计",14,MintDialog.MUTED))
         for(record in preview.samples) {
             val tag=when {
+                record.excludedFromStats -> "不计收支"
                 record.bill.refund!=null -> "退款后实付"
                 record.state==net.ankio.ledger.core.RecordState.REVIEW -> "待确认"
                 record.bill.direction==net.ankio.ledger.core.Direction.INCOME -> "收入"
@@ -493,7 +495,11 @@ class MainActivity : Activity() {
                 dispatch("fileOperation",JSONObject.quote("正在导入账单"))
                 try {
                     val result=withContext(Dispatchers.IO) { ensureActive();LedgerCsvImport.apply(ledger.store,document) }
-                    ledger.changed();message("已导入 "+result.imported+" 笔，跳过 "+(result.duplicates+result.invalid)+" 笔"+if(result.review>0)"，其中 "+result.review+" 笔待确认" else "")
+                    val extras=listOfNotNull(
+                        if(result.excluded>0)"不计收支 ${result.excluded} 笔" else null,
+                        if(result.review>0)"待确认 ${result.review} 笔" else null,
+                    ).joinToString("，")
+                    ledger.changed();message("已导入 "+result.imported+" 笔，跳过 "+(result.duplicates+result.invalid)+" 笔"+if(extras.isNotEmpty())"（$extras）" else "")
                 } catch(cancelled:CancellationException) { throw cancelled }
                 catch(_:Exception) { message("导入失败，账单未修改") }
                 finally { dispatch("fileOperation","null") }

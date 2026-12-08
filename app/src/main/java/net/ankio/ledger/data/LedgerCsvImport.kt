@@ -26,8 +26,8 @@ object LedgerCsvImport {
     private val qianji = listOf("时间","分类","二级分类","类型","金额","账户1","账户2","备注","账单标记","手续费","优惠券","标签","账单图片")
     data class RowError(val row:Int, val message:String)
     data class Document(val format:String, val records:List<LedgerRecord>, val errors:List<RowError>, val totalRows:Int, val paymentStatement:Boolean=false)
-    data class Preview(val format:String, val total:Int, val ready:Int, val duplicates:Int, val errors:List<RowError>, val samples:List<LedgerRecord>, val review:Int=0)
-    data class Result(val imported:Int, val duplicates:Int, val invalid:Int, val review:Int=0)
+    data class Preview(val format:String, val total:Int, val ready:Int, val duplicates:Int, val errors:List<RowError>, val samples:List<LedgerRecord>, val review:Int=0, val excluded:Int=0)
+    data class Result(val imported:Int, val duplicates:Int, val invalid:Int, val review:Int=0, val excluded:Int=0)
 
     fun read(input:InputStream):Document {
         val bytes=ByteArrayOutputStream()
@@ -253,6 +253,7 @@ object LedgerCsvImport {
         val direction:Direction
         val refundInfo:RefundInfo?
         val state:RecordState
+        val excludedFromStats:Boolean
         val reviewReason:String
 
         when {
@@ -261,6 +262,7 @@ object LedgerCsvImport {
                 direction=Direction.EXPENSE
                 refundInfo=RefundInfo(provider,grossAmount,refundParse.refundedCents,"cumulative")
                 state=if(isPendingClaim) RecordState.REVIEW else RecordState.POSTED
+                excludedFromStats=false
                 reviewReason=if(isPendingClaim) "对方暂未收款，请核对最终是否到账或退回" else ""
             }
             explicitDirection==Direction.EXPENSE && isRefundRow -> {
@@ -268,36 +270,47 @@ object LedgerCsvImport {
                 direction=Direction.EXPENSE
                 refundInfo=null
                 state=RecordState.REVIEW
+                excludedFromStats=false
                 reviewReason="该笔支出存在退款，请核对实付金额"
+            }
+            explicitDirection==null -> {
+                val inflow=isRefundRow || rawAmount.startsWith("+") ||
+                    listOf("赎回","卖出","转出","分红","收益","派息","返还","收款").any { it in category || it in product || it in status } ||
+                    status in setOf("已存入零钱","已转入零钱","收款成功","已收钱","已收款","收益已发放","收益发放")
+                amount=grossAmount
+                direction=if(inflow) Direction.INCOME else Direction.EXPENSE
+                refundInfo=null
+                state=RecordState.POSTED
+                excludedFromStats=true
+                reviewReason=""
             }
             isRefundRow -> {
                 amount=grossAmount
                 direction=Direction.INCOME
                 refundInfo=null
                 state=RecordState.REVIEW
+                excludedFromStats=false
                 reviewReason="退款入账记录，请核对是否与原支出抵消或确认入账"
             }
-            explicitDirection!=null -> {
+            isInternalFlow -> {
                 amount=grossAmount
                 direction=explicitDirection
                 refundInfo=null
-                state=if(isWealth || isInternalFlow || isPendingClaim) RecordState.REVIEW else RecordState.POSTED
+                state=RecordState.POSTED
+                excludedFromStats=true
+                reviewReason=""
+            }
+            else -> {
+                amount=grossAmount
+                direction=explicitDirection
+                refundInfo=null
+                state=if(isWealth || isPendingClaim) RecordState.REVIEW else RecordState.POSTED
+                excludedFromStats=false
                 reviewReason=when {
                     isWealth -> "理财/基金交易，请核对或转为账户转账"
-                    isInternalFlow -> "账户流转/充提还款记录，请核对或转为账户转账"
                     isPendingClaim -> "对方暂未收款，请核对最终是否到账或退回"
                     else -> ""
                 }
-            }
-            else -> {
-                val inflow=rawAmount.startsWith("+") ||
-                    listOf("赎回","卖出","转出","分红","收益","派息","返还","收款").any { it in category || it in product || it in status } ||
-                    status in setOf("已存入零钱","已转入零钱","收款成功","已收钱","已收款","收益已发放","收益发放")
-                amount=grossAmount
-                direction=if(inflow) Direction.INCOME else Direction.EXPENSE
-                refundInfo=null
-                state=RecordState.REVIEW
-                reviewReason=if(isWealth) "理财/基金流转，请核对或转为账户转账" else "转账/充提还款或不计收支记录，请核对或转为账户转账"
             }
         }
 
@@ -315,7 +328,7 @@ object LedgerCsvImport {
         val uid=UUID.nameUUIDFromBytes(("official-csv\u0000$signature\u0000$occurrence").toByteArray()).toString()
         return LedgerRecord(uid=uid,capture=Capture(Source.MANUAL,originLabel,""),
             bill=ParsedBill(amount,direction,merchant,category,time,transaction,true,reviewReason,true,refundInfo),
-            state=state,reason=reviewReason,note=note)
+            state=state,reason=reviewReason,note=note,excludedFromStats=excludedFromStats)
     }
 
     private fun parseSpreadsheetFloatCents(value:String):Long? {
@@ -376,7 +389,7 @@ object LedgerCsvImport {
     fun preview(store:LedgerStore,document:Document):Preview=synchronized(store) {
         val selected=select(store,document)
         Preview(document.format,document.totalRows,selected.size,document.records.size-selected.size,document.errors,
-            selected.take(3),selected.count { it.state==RecordState.REVIEW })
+            selected.take(3),selected.count { it.state==RecordState.REVIEW },selected.count { it.excludedFromStats })
     }
 
     /** Recheck under the store monitor: recognition may finish while the preview is open. */
@@ -387,7 +400,7 @@ object LedgerCsvImport {
             val selected=select(store,document)
             val count=store.merge(selected)
             db.setTransactionSuccessful()
-            Result(count,document.records.size-count,document.errors.size,selected.count { it.state==RecordState.REVIEW })
+            Result(count,document.records.size-count,document.errors.size,selected.count { it.state==RecordState.REVIEW },selected.count { it.excludedFromStats })
         } finally { db.endTransaction() }
     }
 
@@ -427,7 +440,7 @@ object LedgerCsvImport {
             }
             val selected=when {
                 refundConflict -> record.copy(state=RecordState.REVIEW,reason="该笔交易在账单中已有退款，请核对已记录的原账单")
-                nearby && record.state==RecordState.POSTED -> record.copy(state=RecordState.REVIEW,reason="疑似与已有账单重复，请核对交易时间")
+                nearby && record.state==RecordState.POSTED && !record.excludedFromStats -> record.copy(state=RecordState.REVIEW,reason="疑似与已有账单重复，请核对交易时间")
                 else -> record
             }
             uids.add(record.uid)
@@ -439,7 +452,8 @@ object LedgerCsvImport {
     private fun generalRecord(f:Map<String,String>):LedgerRecord {
         fun field(key:String,max:Int=1024)=f.getValue(key).also { require(it.length<=max) { "$key 过长" } }
         require(field("币种").uppercase(Locale.ROOT) in setOf("CNY","RMB","人民币")) { "仅支持人民币" }
-        require(field("账单状态")=="已入账") { "仅支持已入账账单" }
+        val status=field("账单状态")
+        require(status in setOf("已入账","不计收支")) { "仅支持已入账或不计收支账单" }
         val uid=field("账单UID",160).also {
             val canonical=runCatching { UUID.fromString(it).toString() }.getOrNull()
             require(canonical==it) { "账单 UID 须为规范 UUID" }
@@ -472,7 +486,7 @@ object LedgerCsvImport {
         return LedgerRecord(uid=uid,capture=Capture(source,field("来源应用"),"",date(field("录入时间"))),
             bill=ParsedBill(amount,direction,field("商户").ifBlank { "未命名商户" },field("分类").ifBlank { "其他" },
                 date(field("时间")),field("交易订单号",160).ifBlank { null },true,"",explicit,refund),
-            state=RecordState.POSTED,note=field("备注",500),tags=tags-BillTags.LEGACY_REIMBURSEMENT,requiresReimbursement=reimbursement)
+            state=RecordState.POSTED,note=field("备注",500),tags=tags-BillTags.LEGACY_REIMBURSEMENT,requiresReimbursement=reimbursement,excludedFromStats=status=="不计收支")
     }
 
     private fun qianjiRecord(f:Map<String,String>,uid:String):LedgerRecord {

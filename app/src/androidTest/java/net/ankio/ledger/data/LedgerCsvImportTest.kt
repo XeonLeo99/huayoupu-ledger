@@ -285,15 +285,18 @@ class LedgerCsvImportTest {
         assertTrue(wxDoc.errors.toString(),wxDoc.errors.isEmpty())
         assertEquals(10,wxDoc.records.size)
 
-        // Normal external transfer with 支出 is POSTED
+        // Normal external transfer with 支出 is POSTED and counted
         assertEquals(RecordState.POSTED,wxDoc.records[0].state)
+        assertFalse(wxDoc.records[0].excludedFromStats)
         assertEquals(Direction.EXPENSE,wxDoc.records[0].bill.direction)
-        // Recharge, withdraw, repayment, and wealth inflows/outflows are REVIEW (excluded from expense totals, convertible to transfer)
+        // Recharge, withdraw, repayment, and neutral `/` wealth rows are imported as POSTED + excludedFromStats (不计收支)
         for(i in 1..4) {
-            assertEquals(RecordState.REVIEW,wxDoc.records[i].state)
+            assertEquals(RecordState.POSTED,wxDoc.records[i].state)
+            assertTrue(wxDoc.records[i].excludedFromStats)
             assertEquals(Direction.EXPENSE,wxDoc.records[i].bill.direction)
         }
-        assertEquals(RecordState.REVIEW,wxDoc.records[5].state)
+        assertEquals(RecordState.POSTED,wxDoc.records[5].state)
+        assertTrue(wxDoc.records[5].excludedFromStats)
         assertEquals(Direction.INCOME,wxDoc.records[5].bill.direction)
         // Full refund & partial embedded refund compute exact net & RefundInfo
         assertEquals(RecordState.POSTED,wxDoc.records[6].state)
@@ -302,7 +305,7 @@ class LedgerCsvImportTest {
         assertEquals(RecordState.POSTED,wxDoc.records[7].state)
         assertEquals(7500L,wxDoc.records[7].bill.amountCents)
         assertEquals(2500L,wxDoc.records[7].bill.refund?.refundedCents)
-        // Unspecified partial refund & standalone refund row land in REVIEW safely
+        // Unspecified partial refund & standalone income refund row land in REVIEW safely
         assertEquals(RecordState.REVIEW,wxDoc.records[8].state)
         assertEquals(RecordState.REVIEW,wxDoc.records[9].state)
         assertEquals(Direction.INCOME,wxDoc.records[9].bill.direction)
@@ -317,15 +320,40 @@ class LedgerCsvImportTest {
         val aliDoc=read(alipayCsv.toByteArray())
         assertEquals(3,aliDoc.records.size)
         assertEquals(1,aliDoc.errors.size) // unpaid 交易关闭 stays excluded
-        assertTrue(aliDoc.records.all { it.state==RecordState.REVIEW })
+        assertTrue(aliDoc.records.all { it.state==RecordState.POSTED && it.excludedFromStats })
         assertEquals(Direction.EXPENSE,aliDoc.records[0].bill.direction)
         assertEquals(Direction.INCOME,aliDoc.records[1].bill.direction)
         assertEquals(Direction.INCOME,aliDoc.records[2].bill.direction)
 
         val target=store()
+        val bank=target.saveAccount(LedgerAccount(name="招行卡",kind="bank_cmb",amountCents=100_000L))
+        target.setDefaultAccount(bank.uid)
+        val wxPreview=LedgerCsvImport.preview(target,wxDoc)
+        assertEquals(5,wxPreview.excluded)
         assertEquals(10,LedgerCsvImport.apply(target,wxDoc).imported)
-        assertEquals(3,LedgerCsvImport.apply(target,aliDoc).imported)
+        val aliRes=LedgerCsvImport.apply(target,aliDoc)
+        assertEquals(3,aliRes.imported)
+        assertEquals(3,aliRes.excluded)
         assertEquals(0,LedgerCsvImport.apply(target,wxDoc).imported)
         assertEquals(0,LedgerCsvImport.apply(target,aliDoc).imported)
+
+        // Monthly totals & BillReports count ONLY real counted rows: 200.00 + 75.00 = 275.00 expense, 0 income
+        val summary=LedgerReadView(target).summary("2026-12")
+        assertEquals(27_500L,summary.getJSONObject("totals").getLong("expense"))
+        assertEquals(0L,summary.getJSONObject("totals").getLong("income"))
+        val report=BillReports(target).generate(BillReport.Criteria("2026-12-01","2026-12-31"))
+        assertEquals(27_500L,report.expense)
+        assertEquals(0L,report.income)
+        // Account balance stays untouched for excluded/unlinked CSV rows
+        assertEquals(100_000L,target.getAccount(bank.id)!!.amountCents)
+
+        // Round-trip via General CSV & Backup preserves excludedFromStats
+        val exported=csv(target.all())
+        val reimported=read(exported)
+        assertTrue(reimported.errors.toString(),reimported.errors.isEmpty())
+        assertEquals(8,reimported.records.count { it.excludedFromStats })
+        val backupJson=LedgerBackup.encode(target,net.ankio.ledger.capture.ChannelSettings(context))
+        val decoded=LedgerBackup.decode(backupJson.byteInputStream())
+        assertEquals(8,decoded.records.count { it.excludedFromStats })
     }
 }

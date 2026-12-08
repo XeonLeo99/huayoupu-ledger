@@ -71,7 +71,7 @@ class BillReports(private val store:LedgerStore) {
         val zone=ZoneId.systemDefault()
         val from=LocalDate.parse(criteria.from).atStartOfDay(zone).toInstant().toEpochMilli()
         val end=LocalDate.parse(criteria.through).plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
-        val where=StringBuilder("r.state='POSTED' AND r.occurred_at>=? AND r.occurred_at<? AND NOT EXISTS(SELECT 1 FROM record_deletions d WHERE d.record_id=r.id)")
+        val where=StringBuilder("r.state='POSTED' AND r.excluded_from_stats=0 AND r.occurred_at>=? AND r.occurred_at<? AND NOT EXISTS(SELECT 1 FROM record_deletions d WHERE d.record_id=r.id)")
         val args=mutableListOf(from.toString(),end.toString())
         if(criteria.direction.isNotEmpty()) { where.append(" AND r.direction=?");args+=criteria.direction }
         if(criteria.category.isNotEmpty()) { where.append(" AND r.category=?");args+=criteria.category }

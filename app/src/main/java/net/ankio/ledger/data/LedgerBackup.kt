@@ -138,6 +138,7 @@ object LedgerBackup {
             put("note", r.note);put("tags",JSONArray(BillTags.encode(r.tags)));put("requiresReimbursement",r.requiresReimbursement)
             put("identities",JSONArray(TransactionIdentities.encode(r.identities)))
             put("accountUid",r.accountUid ?: JSONObject.NULL);put("accountEffect",r.accountEffect)
+            if(r.excludedFromStats)put("excludedFromStats",true)
             r.bill.refund?.let { refund -> put("refund",JSONObject().put("provider",refund.provider)
                 .put("originalAmountCents",refund.originalAmountCents).put("refundedCents",refund.refundedCents)
                 .put("mode",refund.mode).put("refundId",refund.refundId?:JSONObject.NULL)) }
@@ -259,7 +260,8 @@ object LedgerBackup {
                 state = state, reason = text("reason"), note = text("note", 500), tags=tags-BillTags.LEGACY_REIMBURSEMENT,requiresReimbursement=reimbursement,
                 identities=obj.optJSONArray("identities")?.let { TransactionIdentities.decode(it.toString()) } ?: emptyList(),
                 accountUid=if(version>=6 && !obj.isNull("accountUid"))text("accountUid",36) else null,
-                accountEffect=if(version>=6)integer("accountEffect").also { require(it in -Money.MAX_CENTS..Money.MAX_CENTS) } else 0)
+                accountEffect=if(version>=6)integer("accountEffect").also { require(it in -Money.MAX_CENTS..Money.MAX_CENTS) } else 0,
+                excludedFromStats=if(obj.has("excludedFromStats"))bool("excludedFromStats") else false)
         }
         val settings = root.getJSONObject("channels")
         val channels = ChannelSettings.Channel.entries.associateWith { channel ->
@@ -317,7 +319,7 @@ object LedgerBackup {
         for(record in records) {
             val account=record.accountUid?.let { uid->accountsByUid[uid] ?: error("关联账户不存在") }
             val signed=if(record.bill.direction==Direction.EXPENSE)-(record.bill.amountCents?:0) else record.bill.amountCents?:0
-            val expected=if(record.state!=RecordState.POSTED || account==null)0L else if(account.type==AccountType.LIABILITY)-signed else signed
+            val expected=if(record.state!=RecordState.POSTED || record.excludedFromStats || account==null)0L else if(account.type==AccountType.LIABILITY)-signed else signed
             require(record.accountEffect==expected) { "账户余额关联不一致" }
         }
         val categories = if (version == 1) emptyList() else {

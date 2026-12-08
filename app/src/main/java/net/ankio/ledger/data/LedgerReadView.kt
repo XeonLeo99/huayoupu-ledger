@@ -26,7 +26,7 @@ class LedgerReadView(private val store:LedgerStore) {
         if(tag.isNotEmpty())BillTags.validate(listOf(tag))
         val where=StringBuilder("NOT EXISTS(SELECT 1 FROM record_deletions d WHERE d.record_id=r.id)")
         val args=mutableListOf<String>()
-        if(statistical)where.append(" AND (r.direction<>'INCOME' OR ${ReimbursementStore.statisticalAmountSql()}>0)")
+        if(statistical)where.append(" AND r.excluded_from_stats=0 AND (r.direction<>'INCOME' OR ${ReimbursementStore.statisticalAmountSql()}>0)")
         where.append(reimbursementWhere(reimbursement))
         if(search.isBlank()) { where.append(" AND r.occurred_at>=? AND r.occurred_at<?");args+=w.start.toString();args+=w.end.toString() }
         else { where.append(" AND (r.merchant LIKE ? ESCAPE '\\' OR r.category LIKE ? ESCAPE '\\' OR r.note LIKE ? ESCAPE '\\' OR r.transaction_id LIKE ? ESCAPE '\\' OR CASE r.source WHEN 'OCR' THEN '摇一摇' WHEN 'IMAGE' THEN '图片导入' WHEN 'MANUAL' THEN '手动' WHEN 'SMS' THEN '自动 · 短信' WHEN 'NOTIFICATION' THEN '自动 · 通知' END LIKE ? ESCAPE '\\')")
@@ -46,7 +46,7 @@ class LedgerReadView(private val store:LedgerStore) {
             CASE WHEN lower(r.origin) LIKE '%com.tencent.mm%' OR r.origin IN ('微信','微信支付') THEN 'wechat'
                 WHEN lower(r.origin) LIKE '%com.eg.android.alipaygphone%' OR r.origin='支付宝' THEN 'alipay'
                 WHEN r.source IN ('IMAGE','OCR') AND instr(r.raw_text,'微信')>0 AND instr(r.raw_text,'支付宝')=0 THEN 'wechat'
-                WHEN r.source IN ('IMAGE','OCR') AND instr(r.raw_text,'支付宝')>0 AND instr(r.raw_text,'微信')=0 THEN 'alipay' END,r.tags,r.requires_reimbursement,${ReimbursementStore.repaymentAmountSql()}
+                WHEN r.source IN ('IMAGE','OCR') AND instr(r.raw_text,'支付宝')>0 AND instr(r.raw_text,'微信')=0 THEN 'alipay' END,r.tags,r.requires_reimbursement,${ReimbursementStore.repaymentAmountSql()},r.excluded_from_stats
             FROM records r LEFT JOIN merchant_icons i ON i.record_id=r.id LEFT JOIN merchant_icon_assets a ON a.merchant_key=i.merchant_key
             WHERE $where ORDER BY r.occurred_at DESC,r.id DESC LIMIT ${limit+1} OFFSET $offset""",args.toTypedArray()).use { c ->
             while(c.moveToNext())rows.put(JSONObject().apply {
@@ -62,7 +62,8 @@ class LedgerReadView(private val store:LedgerStore) {
                 put("paymentProvider",if(c.isNull(21))JSONObject.NULL else c.getString(21));put("tags",JSONArray(BillTags.fromStorage(c.getString(22))))
                 put("requiresReimbursement",c.getInt(23)==1)
                 put("reimbursementReceivedCents",c.getLong(24));put("isReimbursementRepayment",c.getLong(24)>0)
-                put("statisticalAmountCents",if(c.isNull(5))JSONObject.NULL else c.getLong(5)-c.getLong(24))
+                put("excludedFromStats",c.getInt(25)==1)
+                put("statisticalAmountCents",if(c.isNull(5))JSONObject.NULL else if(c.getInt(25)==1)0L else c.getLong(5)-c.getLong(24))
             })
         }
         val more=rows.length()>limit;if(more)rows.remove(rows.length()-1)
@@ -74,7 +75,7 @@ class LedgerReadView(private val store:LedgerStore) {
         val w=window(month);val result=JSONObject().put("month",month)
         val scope=reimbursementWhere(reimbursement)
         val amount=ReimbursementStore.statisticalAmountSql()
-        val statisticalScope=" AND (r.direction!='INCOME' OR $amount>0)"
+        val statisticalScope=" AND r.excluded_from_stats=0 AND (r.direction!='INCOME' OR $amount>0)"
         fun totals(start:Long,end:Long):JSONObject {
             val total=JSONObject().put("expense",0).put("income",0).put("expenseCount",0).put("incomeCount",0)
             store.readableDatabase.rawQuery("SELECT direction,COALESCE(SUM($amount),0),COUNT(*) FROM records r WHERE state='POSTED' AND occurred_at>=? AND occurred_at<? AND NOT EXISTS(SELECT 1 FROM record_deletions d WHERE d.record_id=r.id)$scope$statisticalScope GROUP BY direction",arrayOf(start.toString(),end.toString())).use { c ->

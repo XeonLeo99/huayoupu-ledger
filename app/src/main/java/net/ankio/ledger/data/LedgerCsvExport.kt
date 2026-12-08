@@ -61,7 +61,8 @@ object LedgerCsvExport {
                     record.capture.origin, date.format(Date(record.capture.receivedAt)),
                     if (bill.timeExplicit) "交易时间" else "识别时间", refund?.let { Money.format(it.originalAmountCents) }.orEmpty(),
                     refund?.let { Money.format(it.refundedCents) }.orEmpty(), refund?.provider.orEmpty(),
-                    refund?.mode.orEmpty(), refund?.refundId.orEmpty(), "已入账",BillTags.encode(record.tags),if(record.requiresReimbursement)"是" else "否")
+                    refund?.mode.orEmpty(), refund?.refundId.orEmpty(), if (record.excludedFromStats) "不计收支" else "已入账",
+                    BillTags.encode(record.tags),if(record.requiresReimbursement)"是" else "否")
                 Format.QIANJI -> {
                     val note = buildList {
                         if (bill.merchant.isNotBlank()) add("商户：${bill.merchant}")
@@ -71,7 +72,7 @@ object LedgerCsvExport {
                         if(record.requiresReimbursement)add("需要报销：是")
                     }.joinToString("；")
                     listOf(at, bill.category, "", direction, amount, "", "", note,
-                        if (bill.amountCents == 0L) "不计收支" else "", "", "", record.tags.joinToString(";"), "")
+                        if (bill.amountCents == 0L || record.excludedFromStats) "不计收支" else "", "", "", record.tags.joinToString(";"), "")
                 }
             }
             row(cells,if(format==Format.GENERAL)setOf(7,8,17) else emptySet())

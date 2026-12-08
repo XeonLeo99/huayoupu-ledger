@@ -248,7 +248,7 @@ class LedgerWebBridge(private val activity: MainActivity) {
                 .put("captureMode",if(task?.optString("origin")?.startsWith("payment_auto:")==true)"page" else "")
                 .put("refundCandidateCount",if(record.bill.refund!=null&&record.state==RecordState.REVIEW)app.store.refundCandidates(id).size else 0)
                 .put("merchant",record.bill.merchant).put("category",record.bill.category)
-                .put("requiresReimbursement",record.requiresReimbursement).put("accountUid",record.accountUid?:JSONObject.NULL)
+                .put("requiresReimbursement",record.requiresReimbursement).put("excludedFromStats",record.excludedFromStats).put("accountUid",record.accountUid?:JSONObject.NULL)
                 .put("tags",JSONArray(BillTags.encode(record.tags))).put("note",record.note).put("amountCents",record.bill.amountCents?:JSONObject.NULL).put("direction",record.bill.direction?.name?:JSONObject.NULL)
                 .put("occurredAt",record.bill.occurredAt).put("state",record.state.name).put("source",record.capture.source.name)
                 .put("paymentProvider",paymentProvider(record.capture)?:JSONObject.NULL)
@@ -372,7 +372,10 @@ class LedgerWebBridge(private val activity: MainActivity) {
                     note = note, tags = if(input.has("tags"))BillTags.decode(input.getJSONArray("tags").toString()) else base.tags,
                     requiresReimbursement=if(input.has("requiresReimbursement")) {
                         val value=input.get("requiresReimbursement");checkInput(value is Boolean,"报销属性无效");value as Boolean
-                    } else base.requiresReimbursement),
+                    } else base.requiresReimbursement,
+                    excludedFromStats=if(input.has("excludedFromStats")) {
+                        val value=input.get("excludedFromStats");checkInput(value is Boolean,"不计收支属性无效");value as Boolean
+                    } else base.excludedFromStats),
                     selectedAccountUid=if(input.has("accountUid")&&!input.isNull("accountUid"))string(input,"accountUid",36) else null,
                     accountSelectionSpecified=input.has("accountUid"))
                 if(taskId>0) {

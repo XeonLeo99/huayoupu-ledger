@@ -19,6 +19,7 @@ internal object AccountPostings {
         }
         add("records","account_uid","TEXT")
         add("records","account_effect","INTEGER NOT NULL DEFAULT 0")
+        add("records","excluded_from_stats","INTEGER NOT NULL DEFAULT 0 CHECK(excluded_from_stats IN (0,1))")
         // Keep the legacy nonnegative base, allowing an overdraft in its signed adjustment.
         add("accounts","balance_adjustment","INTEGER NOT NULL DEFAULT 0")
         add("accounts","included_in_assets","INTEGER NOT NULL DEFAULT 1 CHECK(included_in_assets IN (0,1))")
@@ -77,13 +78,20 @@ internal object AccountPostings {
         return if(type==AccountType.LIABILITY)-signed else signed
     }
 
+    fun ensureExcludedFromStats(db:SQLiteDatabase) {
+        val exists=db.rawQuery("PRAGMA table_info(records)",null).use { c->
+            var found=false;while(c.moveToNext())if(c.getString(1)=="excluded_from_stats")found=true;found
+        }
+        if(!exists)db.execSQL("ALTER TABLE records ADD COLUMN excluded_from_stats INTEGER NOT NULL DEFAULT 0 CHECK(excluded_from_stats IN (0,1))")
+    }
+
     fun synchronize(db:SQLiteDatabase,id:Long,assignDefault:Boolean=false) {
-        val stored=db.rawQuery("SELECT account_uid,account_effect,state,amount,direction,source,origin FROM records WHERE id=?",arrayOf(id.toString())).use {
+        val stored=db.rawQuery("SELECT account_uid,account_effect,state,amount,direction,source,origin,excluded_from_stats FROM records WHERE id=?",arrayOf(id.toString())).use {
             if(!it.moveToFirst())return
-            Entry(if(it.isNull(0))null else it.getString(0),it.getLong(1),it.getString(2),if(it.isNull(3))null else it.getLong(3),if(it.isNull(4))null else it.getString(4),it.getString(5),it.getString(6))
+            Entry(if(it.isNull(0))null else it.getString(0),it.getLong(1),it.getString(2),if(it.isNull(3))null else it.getLong(3),if(it.isNull(4))null else it.getString(4),it.getString(5),it.getString(6),it.getInt(7)==1)
         }
         var uid=stored.uid
-        if(uid==null && assignDefault && stored.state==RecordState.POSTED.name) {
+        if(uid==null && assignDefault && stored.state==RecordState.POSTED.name && !stored.excludedFromStats) {
             val channel=if(stored.source==Source.MANUAL.name)null else when(stored.origin) {
                 PaymentApps.WECHAT -> "wechat"
                 PaymentApps.ALIPAY -> "alipay"
@@ -93,7 +101,7 @@ internal object AccountPostings {
         }
         val target=uid?.let { account(db,it) }
         val deleted=db.rawQuery("SELECT 1 FROM record_deletions WHERE record_id=?",arrayOf(id.toString())).use { it.moveToFirst() }
-        val effect=if(target!=null && stored.state==RecordState.POSTED.name && !deleted && stored.amount!=null && stored.direction!=null) {
+        val effect=if(target!=null && stored.state==RecordState.POSTED.name && !stored.excludedFromStats && !deleted && stored.amount!=null && stored.direction!=null) {
             effect(target.second,stored.amount,Direction.valueOf(stored.direction))
         }else 0L
         if(uid!=null)adjust(db,uid,effect-stored.effect)
@@ -118,5 +126,5 @@ internal object AccountPostings {
         db.update("records",ContentValues().apply { put("account_effect",0) },"id=?",arrayOf(id.toString()))
     }
 
-    private data class Entry(val uid:String?,val effect:Long,val state:String,val amount:Long?,val direction:String?,val source:String,val origin:String)
+    private data class Entry(val uid:String?,val effect:Long,val state:String,val amount:Long?,val direction:String?,val source:String,val origin:String,val excludedFromStats:Boolean=false)
 }

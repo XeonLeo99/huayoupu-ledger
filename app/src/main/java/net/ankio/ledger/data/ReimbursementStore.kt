@@ -39,7 +39,7 @@ class ReimbursementStore(context: Context, private val ledger: LedgerStore) {
             require(Regex("[A-Za-z_][A-Za-z0-9_]*").matches(alias))
             return "CASE WHEN $alias.direction='INCOME' THEN COALESCE((SELECT SUM(rr.amount) FROM reimbursement_repayments rr WHERE rr.source_uid=$alias.uid),0) ELSE 0 END"
         }
-        fun statisticalAmountSql(alias: String = "r") = "(COALESCE($alias.amount,0)-(${repaymentAmountSql(alias)}))"
+        fun statisticalAmountSql(alias: String = "r") = "(CASE WHEN $alias.excluded_from_stats=1 THEN 0 ELSE COALESCE($alias.amount,0)-(${repaymentAmountSql(alias)}) END)"
         internal fun sha256(file: File): String = file.inputStream().use { stream ->
             val digest = MessageDigest.getInstance("SHA-256"); val buffer = ByteArray(8192)
             while (true) { val n = stream.read(buffer); if (n == -1) break; digest.update(buffer, 0, n) }

@@ -48,7 +48,9 @@ const RecordExperience=(()=>{
    const time=document.createElement('div');time.className='reference-field';time.innerHTML=`<span>${line('clock')}交易时间</span>`;move($('time-label'),time);move($('occurred-at'),time);
    const note=document.querySelector('#import .note-row');
    const reimbursement=$('bill-reimbursement-editor');
-   fields.append(account,category,time);move(reimbursement,fields);move(note,fields);
+   const excludedField=document.createElement('div');excludedField.className='reference-field record-excluded-field';excludedField.innerHTML=`<span>${line('receipt')}<span>不计收支</span></span><button id="record-excluded-switch" type="button" class="reference-switch" role="switch" aria-checked="false" aria-label="标记为不计收支"></button>`;
+   excludedField.querySelector('button').onclick=()=>{if(!draft||working)return;draft.excludedFromStats=!draft.excludedFromStats;render();remember()};
+   fields.append(account,category,time);move(reimbursement,fields);fields.append(excludedField);move(note,fields);
    document.querySelector('#import .confirm-card').after(fields);
    $('record-account').onclick=()=>AccountExperience.choose($('direction').dataset.value==='INCOME'?'选择存入账户':'选择支出账户',draft.accountUid,uid=>{draft.accountUid=uid;draft.accountSelectionSpecified=true;render();remember()});
    const toggle=document.createElement('button');toggle.id='record-reimbursement-switch';toggle.type='button';toggle.className='reference-switch';toggle.setAttribute('role','switch');toggle.setAttribute('aria-label','标记为待报销');toggle.onclick=()=>{const yes=$('reimbursement-yes').getAttribute('aria-pressed')!=='true';document.querySelectorAll('#bill-reimbursement-editor [data-reimbursement]').forEach(b=>b.setAttribute('aria-pressed',String((b.dataset.reimbursement==='true')===yes)));render();remember()};reimbursement.append(toggle);
@@ -71,10 +73,11 @@ const RecordExperience=(()=>{
   const categoryValue=$('category').textContent,categoryIcon=iconForCategory(categoryValue);$('category').innerHTML='<span class="record-select-surface">'+(categoryIcon?icon(categoryIcon):line('bolt'))+`<span class="record-select-value">${escapeText(categoryValue)}</span>`+line('down')+'</span>';
   $('record-account-label').textContent=income?'存入账户':'支出账户';
   $('record-reimbursement-switch').setAttribute('aria-checked',$('reimbursement-yes').getAttribute('aria-pressed'));$('record-reimbursement-switch').disabled=working;
+  $('record-excluded-switch').setAttribute('aria-checked',String(!!draft.excludedFromStats));$('record-excluded-switch').disabled=working;
   const reimbursementLabel=document.querySelector('#bill-reimbursement-editor>span');if(reimbursementLabel._recordOriginalHTML==null)reimbursementLabel._recordOriginalHTML=reimbursementLabel.innerHTML;reimbursementLabel.innerHTML=line('receipt')+'标记为待报销';
   const note=editor.querySelector('.note-row');if(!note.querySelector('svg')){note._recordOriginalIcon=note.querySelector('i')?.outerHTML;note.querySelector('i')?.remove();note.insertAdjacentHTML('afterbegin',line('bubble'))}$('note').placeholder='添加备注信息...';
   $('record-original').querySelector('span').textContent=(draft.history||[]).some(h=>h.hasScreenshot)||previewUrl?'原始付款截图（已智能识别）· 点击查看大图':'原始付款截图未保存';
-  editor.querySelector('.card-heading .pending').textContent=draft.state==='POSTED'?(draft.source==='MANUAL'?'已入账':'已自动入账 ✓'):'待确认';
+  editor.querySelector('.card-heading .pending').textContent=draft.state==='POSTED'?(draft.excludedFromStats?'不计收支':(draft.source==='MANUAL'?'已入账':'已自动入账 ✓')):'待确认';
   mirror('merchant');mirror('amount');updateAmountSign();
  }
  return {init,render,manualFields,manualValues,setManualAccount,state:()=>({...manual}),restore,showSupplement,restoreSupplement};
