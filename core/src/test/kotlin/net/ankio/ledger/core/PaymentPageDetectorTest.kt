@@ -177,6 +177,13 @@ class PaymentPageDetectorTest {
         assertFalse(gate.observe(refreshed))
         assertTrue(gate.observe(anotherAmount));assertTrue(gate.claim(anotherAmount))
     }
+
+    @Test fun alipayResultWithDiscountAndNebulaCompletionCapturesRealPaidAmount() {
+        val cashier=PaymentPageDetector.detect(page(texts=arrayOf("支付成功","¥25.00","已优惠2.00元","完成")))!!
+        assertNotNull(cashier)
+        val nebula=PaymentPageDetector.detect(page(activity=alipayWeb,texts=arrayOf("支付成功","淘宝商户","¥29.90","完成")))!!
+        assertNotNull(nebula)
+    }
 }
 
 

@@ -11,7 +11,7 @@ object RecognitionDiagnostics {
         .put("execution",app.executionLog.snapshot()).toString(2)
     fun permissions(app:net.ankio.ledger.LedgerApp):JSONObject {
         val channels=JSONObject()
-        listOf(net.ankio.ledger.capture.ChannelSettings.Channel.OCR).forEach { channel ->
+        listOf(net.ankio.ledger.capture.ChannelSettings.Channel.OCR,net.ankio.ledger.capture.ChannelSettings.Channel.NOTIFICATION).forEach { channel ->
             channels.put(channel.key,JSONObject().put("enabled",app.channels.enabled(channel)).put("permitted",app.channels.permitted(channel)).put("generation",app.channels.generation(channel)))
         }
         val background=app.getSharedPreferences("background_setup",android.content.Context.MODE_PRIVATE)

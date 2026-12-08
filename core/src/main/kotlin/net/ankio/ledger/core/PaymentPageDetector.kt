@@ -14,7 +14,7 @@ object PaymentPageDetector {
     private val prohibited = listOf("请输入支付密码", "输入密码", "确认支付", "确认付款", "支付失败", "付款失败", "转账失败", "交易失败", "交易关闭", "已退还", "退款中", "待支付", "等待付款")
     private val transactionLabels = listOf("交易单号", "转账单号", "支付宝交易号", "交易号", "订单编号", "订单号")
     private val actualAmountLabels = listOf("实付款", "实付金额", "实际付款", "实际支付", "支付金额", "付款金额", "转账金额", "收款金额")
-    private val promotionLabels = listOf("领取", "领券", "优惠券", "代金券", "抵扣券", "红包", "积分", "返现", "立减", "补贴", "优惠金额")
+    private val promotionLabels = listOf("领取", "领券", "优惠券", "代金券", "抵扣券", "红包", "积分", "返现", "立减", "补贴", "优惠金额", "已优惠", "优惠了", "共省", "省了", "抵扣", "免单", "奖励金", "原价")
     private val idPattern = Regex("[0-9A-Za-z]{16,64}")
     private val bareAmount = Regex("[+\\-−]?[0-9]{1,9}\\.[0-9]{2}")
     private val currencyAmount = Regex("[¥][+\\-−]?([0-9]{1,9}(?:\\.[0-9]{1,2})?)|([0-9]{1,9}(?:\\.[0-9]{1,2})?)元")
@@ -77,7 +77,7 @@ object PaymentPageDetector {
         if (page.packageName == PaymentApps.TAOBAO) {
             // Product/order pages are insufficient. Require a paid total or transaction structure.
             if (actualAmounts.size != 1 && !(transaction != null && hasTime)) return null
-        } else if (genericWeb && !(completionControl && actualAmounts.size==1)) return null
+        } else if (genericWeb && !(completionControl && (actualAmounts.size==1 || (selectedAmounts.size==1 && (hasTime || transaction != null || texts.size >= 4))))) return null
         return match(page, texts, transaction, selectedAmounts.single(), visitId)
     }
 

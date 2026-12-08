@@ -38,4 +38,38 @@ class NotificationBillParserTest {
             "支付成功\n实付金额：¥31.50\n商户：示例餐厅",100L)!!
         assertEquals("餐饮美食",takeout.category)
     }
+
+    @Test fun parsesRealAlipayAndWechatConsumptionNotifications() {
+        val a1=NotificationBillParser.parse(PaymentApps.ALIPAY,
+            "动账提醒\n你有一笔18.50元的消费，点击查看详情",200L)!!
+        assertEquals(1850L,a1.amountCents)
+        assertEquals(Direction.EXPENSE,a1.direction)
+
+        val a2=NotificationBillParser.parse(PaymentApps.ALIPAY,
+            "支付宝消息\n你向瑞幸咖啡付款15.90元",200L)!!
+        assertEquals(1590L,a2.amountCents)
+        assertEquals("瑞幸咖啡",a2.merchant)
+        assertEquals("餐饮美食",a2.category)
+
+        val a3=NotificationBillParser.parse(PaymentApps.ALIPAY,
+            "付款通知\n你在美团下单消费 32.00 元（使用花呗）",200L)!!
+        assertEquals(3200L,a3.amountCents)
+        assertEquals("美团",a3.merchant)
+
+        val a4=NotificationBillParser.parse(PaymentApps.ALIPAY,
+            "交易提醒\n淘宝购物消费 88.00 元",200L)!!
+        assertEquals(8800L,a4.amountCents)
+
+        val w1=NotificationBillParser.parse(PaymentApps.WECHAT,
+            "微信支付\n已支付 ¥19.90",200L)!!
+        assertEquals(1990L,w1.amountCents)
+
+        for(noise in listOf(
+            "你有一笔18.50元的收款已到账",
+            "请于15分钟内付款 28.00 元",
+            "立即付款 ¥28.00，逾期订单将取消",
+        )) {
+            assertNull(noise,NotificationBillParser.parse(PaymentApps.ALIPAY,noise,200L))
+        }
+    }
 }
