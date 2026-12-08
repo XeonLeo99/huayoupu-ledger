@@ -471,8 +471,16 @@ class MainActivity : Activity() {
         sheet.dialog.setOnDismissListener { if(csvPreviewSheet===sheet)csvPreviewSheet=null }
         sheet.content.addView(sheet.text("共 ${preview.total} 笔 · 可导入 ${preview.ready} 笔",20,MintDialog.INK,true))
         sheet.content.addView(sheet.text("重复 ${preview.duplicates} 笔 · 无效 ${preview.errors.size} 笔",14,MintDialog.MUTED).apply { setPadding(0,sheet.dp(8),0,sheet.dp(8)) })
-        if(preview.review>0)sheet.content.addView(sheet.text("其中 "+preview.review+" 笔与已有账单相近，导入后待确认",14,MintDialog.MUTED))
-        for(record in preview.samples)sheet.content.addView(sheet.text("${java.text.SimpleDateFormat("yyyy-MM-dd",java.util.Locale.ROOT).format(java.util.Date(record.bill.occurredAt))}  ${record.bill.merchant.take(20)}  ${if(record.bill.direction==net.ankio.ledger.core.Direction.INCOME)"收入" else "支出"} ¥${net.ankio.ledger.core.Money.display(record.bill.amountCents!!)}",13,MintDialog.INK))
+        if(preview.review>0)sheet.content.addView(sheet.text("其中 ${preview.review} 笔（转账/理财/退款或相近账单）导入后待确认，暂不计入收支统计",14,MintDialog.MUTED))
+        for(record in preview.samples) {
+            val tag=when {
+                record.bill.refund!=null -> "退款后实付"
+                record.state==net.ankio.ledger.core.RecordState.REVIEW -> "待确认"
+                record.bill.direction==net.ankio.ledger.core.Direction.INCOME -> "收入"
+                else -> "支出"
+            }
+            sheet.content.addView(sheet.text("${java.text.SimpleDateFormat("yyyy-MM-dd",java.util.Locale.ROOT).format(java.util.Date(record.bill.occurredAt))}  ${record.bill.merchant.take(20)}  $tag ¥${net.ankio.ledger.core.Money.display(record.bill.amountCents!!)}",13,MintDialog.INK))
+        }
         if(preview.errors.isNotEmpty()) {
             sheet.label("以下无效行将跳过")
             preview.errors.take(4).forEach { sheet.content.addView(sheet.text("第 ${it.row} 行：${it.message}",13,MintDialog.MUTED)) }

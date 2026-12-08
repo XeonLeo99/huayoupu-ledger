@@ -265,4 +265,67 @@ class LedgerCsvImportTest {
         assertEquals(1,result.imported)
         assertEquals(1,result.review)
     }
+
+    @Test fun officialWechatAndAlipayImportsTransfersWealthRechargeWithdrawRepaymentAndRefunds() {
+        val wechatCsv="""
+            微信支付账单明细
+            交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注
+            2026-12-01 09:00:00,转账,张三,微信转账,支出,200.00,零钱,好友已收钱,4200001001,,
+            2026-12-01 09:10:00,零钱充值,招商银行,/,/,500.00,招商银行,充值成功,4200001002,,
+            2026-12-01 09:20:00,零钱提现,工商银行,/,/,300.00,零钱,提现成功,4200001003,,
+            2026-12-01 09:30:00,信用卡还款,广发信用卡,/,/,1200.00,零钱,还款成功,4200001004,,
+            2026-12-01 09:40:00,转入零钱通,零钱通,零钱通转入,/,800.00,零钱,已存入零钱通,4200001005,,
+            2026-12-01 09:50:00,零钱通转出,零钱通,零钱通转出,/,250.00,零钱通,转出成功,4200001006,,
+            2026-12-01 10:00:00,商户消费,外卖商家,午餐,支出,35.00,零钱,已全额退款,4200001007,,
+            2026-12-01 10:10:00,商户消费,服饰店,外套,支出,100.00,零钱,已退款(￥25.00),4200001008,,
+            2026-12-01 10:20:00,商户消费,超市,日用品,支出,60.00,零钱,已部分退款,4200001009,,
+            2026-12-01 10:30:00,微信红包（退款）,/,/,收入,20.00,零钱,已存入零钱,4200001010,,
+        """.trimIndent().replace("\n","\r\n")
+        val wxDoc=read(wechatCsv.toByteArray())
+        assertTrue(wxDoc.errors.toString(),wxDoc.errors.isEmpty())
+        assertEquals(10,wxDoc.records.size)
+
+        // Normal external transfer with 支出 is POSTED
+        assertEquals(RecordState.POSTED,wxDoc.records[0].state)
+        assertEquals(Direction.EXPENSE,wxDoc.records[0].bill.direction)
+        // Recharge, withdraw, repayment, and wealth inflows/outflows are REVIEW (excluded from expense totals, convertible to transfer)
+        for(i in 1..4) {
+            assertEquals(RecordState.REVIEW,wxDoc.records[i].state)
+            assertEquals(Direction.EXPENSE,wxDoc.records[i].bill.direction)
+        }
+        assertEquals(RecordState.REVIEW,wxDoc.records[5].state)
+        assertEquals(Direction.INCOME,wxDoc.records[5].bill.direction)
+        // Full refund & partial embedded refund compute exact net & RefundInfo
+        assertEquals(RecordState.POSTED,wxDoc.records[6].state)
+        assertEquals(0L,wxDoc.records[6].bill.amountCents)
+        assertEquals(3500L,wxDoc.records[6].bill.refund?.refundedCents)
+        assertEquals(RecordState.POSTED,wxDoc.records[7].state)
+        assertEquals(7500L,wxDoc.records[7].bill.amountCents)
+        assertEquals(2500L,wxDoc.records[7].bill.refund?.refundedCents)
+        // Unspecified partial refund & standalone refund row land in REVIEW safely
+        assertEquals(RecordState.REVIEW,wxDoc.records[8].state)
+        assertEquals(RecordState.REVIEW,wxDoc.records[9].state)
+        assertEquals(Direction.INCOME,wxDoc.records[9].bill.direction)
+
+        val alipayCsv="""
+            交易时间,交易分类,交易对方,对方账号,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注
+            2026-12-02 09:00:00,余额宝,天弘基金,yeb@alipay,余额宝转入,不计收支,1000.00,招商银行,转入成功,A20261202001,,
+            2026-12-02 09:05:00,投资理财,蚂蚁财富,ant@alipay,基金赎回,不计收支,400.00,余额,赎回成功,A20261202002,,
+            2026-12-02 09:10:00,退款,淘宝卖家,shop@alipay,退款-耳机,不计收支,88.00,余额,退款成功,A20261202003,,
+            2026-12-02 09:15:00,餐饮美食,某餐厅,food@alipay,订单取消,不计收支,50.00,余额,交易关闭,A20261202004,,
+        """.trimIndent().replace("\n","\r\n")
+        val aliDoc=read(alipayCsv.toByteArray())
+        assertEquals(3,aliDoc.records.size)
+        assertEquals(1,aliDoc.errors.size) // unpaid 交易关闭 stays excluded
+        assertTrue(aliDoc.records.all { it.state==RecordState.REVIEW })
+        assertEquals(Direction.EXPENSE,aliDoc.records[0].bill.direction)
+        assertEquals(Direction.INCOME,aliDoc.records[1].bill.direction)
+        assertEquals(Direction.INCOME,aliDoc.records[2].bill.direction)
+
+        val target=store()
+        assertEquals(10,LedgerCsvImport.apply(target,wxDoc).imported)
+        assertEquals(3,LedgerCsvImport.apply(target,aliDoc).imported)
+        assertEquals(0,LedgerCsvImport.apply(target,wxDoc).imported)
+        assertEquals(0,LedgerCsvImport.apply(target,aliDoc).imported)
+    }
 }

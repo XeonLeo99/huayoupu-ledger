@@ -106,4 +106,34 @@ class PaymentBillFileTest {
         assertEquals(9950L,document.records[1].bill.amountCents)
         assertEquals(800L,document.records[2].bill.amountCents)
     }
+
+    @Test fun wechatXlsxImportsTransfersWealthAndRefundRowsWithoutDroppingThem() {
+        val headers=listOf("交易时间","交易类型","交易对方","商品","收/支","金额(元)","支付方式","当前状态","交易单号","商户单号","备注")
+        val dataRows=listOf(
+            listOf("2026-12-05 10:00:00","转账","张三","微信转账","支出","150.00","零钱","对方已收钱","4200009001","/","/"),
+            listOf("2026-12-05 10:10:00","转入零钱通","零钱通","转入","/","1000.00","银行卡","已存入零钱通","4200009002","/","/"),
+            listOf("2026-12-05 10:20:00","零钱提现","中国银行","/","/","500.00","零钱","提现成功","4200009003","/","/"),
+            listOf("2026-12-05 10:30:00","商户消费","示例商城","商品","支出","80.00","零钱","已全额退款","4200009004","/","/"),
+            listOf("2026-12-05 10:40:00","退款","示例商城","退款","收入","80.00","零钱","已退回","4200009005","/","/"),
+        )
+        val output=ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(output).use { zip ->
+            zip.putNextEntry(java.util.zip.ZipEntry("xl/worksheets/sheet1.xml"))
+            val xmlRows=(listOf(headers)+dataRows).joinToString("") { cells ->
+                "<row>"+cells.joinToString("") { """<c t="inlineStr"><is><t>$it</t></is></c>""" }+"</row>"
+            }
+            zip.write("<worksheet><sheetData>$xmlRows</sheetData></worksheet>".toByteArray())
+            zip.closeEntry()
+        }
+        val document=PaymentBillFile.read(output.toByteArray().inputStream())
+        assertEquals("微信官方账单 XLSX",document.format)
+        assertTrue(document.errors.toString(),document.errors.isEmpty())
+        assertEquals(5,document.records.size)
+        assertEquals(15_000L,document.records[0].bill.amountCents)
+        assertEquals(net.ankio.ledger.core.RecordState.REVIEW,document.records[1].state)
+        assertEquals(net.ankio.ledger.core.RecordState.REVIEW,document.records[2].state)
+        assertEquals(0L,document.records[3].bill.amountCents)
+        assertEquals(8_000L,document.records[3].bill.refund?.refundedCents)
+        assertEquals(net.ankio.ledger.core.RecordState.REVIEW,document.records[4].state)
+    }
 }
