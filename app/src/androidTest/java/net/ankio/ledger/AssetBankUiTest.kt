@@ -175,6 +175,7 @@ class AssetBankUiTest {
                 val web = WebUiProbe(scenario); web.ready()
                 web.run("go('settings')")
                 web.await("document.querySelector('#settings').classList.contains('mobile-active') && !!document.querySelector('#toggle-hide-recents') && !!document.querySelector('#toggle-status-notif')")
+                assertEquals("true", web.value("document.querySelector('#settings .payment-settings')?.classList.contains('notification-settings')"))
                 assertFalse("!/(OCR|识别模型|API Key|远端|云端)/i.test(...) must hold",
                     web.value("Boolean(/(OCR|识别模型|API Key|远端|云端)/i.test(document.querySelector('#settings').textContent))") == "true")
 

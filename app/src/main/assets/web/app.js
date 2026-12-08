@@ -145,14 +145,14 @@ function drawSettings(){
   toggle.disabled=!!app&&!app.installed&&!app.selected;
   toggle.title=app&&!app.installed?'请先安装'+app.label:'';
  }
- $('automatic-status-label').textContent=automatic.enabled?(!channels.ocr?.permitted?'等待页面识别授权':automationRunning?'已开启 · 仅识别所选应用的支付成功页':'正在启动识别服务'):'首次开启，将引导完成页面识别授权';
+ $('automatic-status-label').textContent=automatic.enabled?(!channels.ocr?.permitted?'等待页面识别授权':automationRunning?'已开启 · 仅识别所选应用的支付成功页':'正在启动识别服务'):(channels.ocr?.permitted?'已关闭页面识别 · 系统仍留有无障碍权限，下方可一键撤销以免影响银行':'未开启，日常推荐仅开启上方支付通知识别（不触发银行限制）');
  for(const toggle of document.querySelectorAll('[data-channel]')){
   const key=toggle.dataset.channel,state=channels[key]||{enabled:false,permitted:false};
   toggle.setAttribute('aria-checked',String(!!state.enabled));
   let label=state.enabled?'已开启':'已关闭';
   if(state.enabled&&!state.permitted)label='等待授权';
   else if(state.enabled&&state.permitted)label=key==='ocr'?(captureHealth.shakeMessage||'正在启动摇动监听'):key==='sms'?'等待交易短信':state.connected?'已连接':'等待连接';
-  const detail=!state.enabled&&state.permitted?'系统仍授权':key==='ocr'?(state.enabled?'检查后台设置':'截图识别'):key==='sms'?'银行交易短信':'交易通知';
+  const detail=!state.enabled&&state.permitted?(key==='ocr'?'系统仍保留无障碍授权（部分银行会限制，点此撤销）':'系统仍授权'):key==='ocr'?(state.enabled?'检查后台设置':'需无障碍 · 截图识别'):key==='sms'?'银行交易短信':'免无障碍 · 交易通知';
   const copy=document.querySelector(`[data-channel-info="${toggle.dataset.channel}"]`)||toggle.parentElement.querySelector('.setting-copy');
   if(!copy)return;
   copy.querySelector('.permission').textContent=`${label} · ${detail}`;
@@ -162,7 +162,7 @@ function drawSettings(){
  if($('toggle-status-notif'))$('toggle-status-notif').setAttribute('aria-checked',String(!!backgroundPrefs.statusNotification));
  if($('runtime-status-label')){
   const serviceActive=(channels.ocr?.permitted&&(automationRunning||channels.ocr?.enabled))||(channels.notification?.enabled&&channels.notification?.connected);
-  $('runtime-status-label').textContent=backgroundPrefs.statusNotification?(serviceActive?'运行中 · 顶部状态栏已显示常驻图标':'已开启常驻图标 · 将在无障碍或通知识别连接后显示'):backgroundPrefs.hideFromRecents?'已开启最近任务隐藏 · 可从桌面图标返回应用':'开启无障碍后，推荐同时打开以上两项防误划关闭';
+  $('runtime-status-label').textContent=backgroundPrefs.statusNotification?(serviceActive?'运行中 · 顶部状态栏已显示常驻图标':'已开启常驻图标 · 将在通知识别或无障碍连接后显示'):backgroundPrefs.hideFromRecents?'已开启最近任务隐藏 · 可从桌面图标返回应用':'配合通知识别开启常驻图标，可降低后台被系统清理的概率';
  }
 }
 function drawChart(list,now=new Date(),aggregated=null){

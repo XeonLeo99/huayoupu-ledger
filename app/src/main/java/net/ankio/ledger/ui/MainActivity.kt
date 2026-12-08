@@ -280,6 +280,16 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         applyRecentsVisibility()
+        if (ledger.channels.enabled(ChannelSettings.Channel.NOTIFICATION) &&
+            ledger.channels.permitted(ChannelSettings.Channel.NOTIFICATION) &&
+            !net.ankio.ledger.capture.PaymentNotificationService.connected
+        ) {
+            runCatching {
+                android.service.notification.NotificationListenerService.requestRebind(
+                    net.ankio.ledger.capture.captureNotificationServiceComponent(this),
+                )
+            }
+        }
         net.ankio.ledger.capture.ServiceStatusNotification.sync(ledger)
         // Restore a previously enabled listener after an update/process stop. No new consent.
         captureRestoreResumed=true;restoreEnabledCapture(++captureRestoreEpoch)
@@ -556,7 +566,7 @@ class MainActivity : Activity() {
         val channel = ChannelSettings.Channel.entries.firstOrNull { it.key == key && it in setOf(ChannelSettings.Channel.OCR,ChannelSettings.Channel.NOTIFICATION) } ?: return
         if (!enabled) { revokeChannel(key); return }
         if(channel==ChannelSettings.Channel.NOTIFICATION) {
-            MintDialog.confirm(this,"开启支付通知识别？","系统通知使用权允许应用接收通知。花有谱仅在本机筛选支持的支付和银行应用，将匹配到的扣款列为待确认账单。","继续") {
+            MintDialog.confirm(this,"开启支付通知识别？","免无障碍、不截屏，也不会触发银行 App 限制。系统通知使用权允许应用仅在本机筛选支付宝、微信及银行扣款/收益通知，匹配后列为待确认。","继续") {
                 if(ledger.channels.permitted(channel))enableChannel(channel) else requestChannelPermission(channel)
             }
             return
@@ -588,6 +598,12 @@ class MainActivity : Activity() {
         if (channel.capture) {
             try { CaptureRuntime.refreshHealth() }
             catch (_: Exception) { ledger.channels.set(channel, false); message("无法启动识别服务，请重新打开应用后开启") }
+        } else if (channel == ChannelSettings.Channel.NOTIFICATION && !net.ankio.ledger.capture.PaymentNotificationService.connected) {
+            runCatching {
+                android.service.notification.NotificationListenerService.requestRebind(
+                    net.ankio.ledger.capture.captureNotificationServiceComponent(this),
+                )
+            }
         }
         net.ankio.ledger.capture.ServiceStatusNotification.sync(ledger)
         ledger.changed()
