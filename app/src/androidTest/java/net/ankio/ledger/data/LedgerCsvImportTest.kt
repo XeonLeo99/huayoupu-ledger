@@ -356,4 +356,37 @@ class LedgerCsvImportTest {
         val decoded=LedgerBackup.decode(backupJson.byteInputStream())
         assertEquals(8,decoded.records.count { it.excludedFromStats })
     }
+
+    @Test fun sparseWechatNotificationPlaceholderUpgradesCleanlyFromBillImportAndDelayedClues() {
+        val target=store()
+        val t0=java.time.LocalDateTime.of(2026,12,8,12,0,0)
+            .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        // Historical expense to test merchant suggestions for the same amount
+        target.saveEdited(LedgerRecord(
+            capture=Capture(Source.MANUAL,"微信","",t0-86_400_000L),
+            bill=ParsedBill(1990L,Direction.EXPENSE,"瑞幸咖啡","餐饮美食",t0-86_400_000L,null,true,"",true),
+            state=RecordState.POSTED,
+        ))
+
+        // Sparse WeChat notification placeholder arrives at t0
+        val sparse=NotificationBillParser.parse(PaymentApps.WECHAT,"微信支付\n已支付 ¥19.90",t0)!!
+        val notice=target.ingest(Capture(Source.NOTIFICATION,PaymentApps.WECHAT,"扣款 ¥19.90",t0),sparse,requireReview=true) as IngestResult.Saved
+        assertEquals("微信支出",notice.record.bill.merchant)
+        assertEquals("瑞幸咖啡",target.suggestedMerchants(1990L).first().first)
+
+        // Delayed commerce notification arrives 3 seconds later and enriches the placeholder
+        assertTrue(target.enrichPendingNotificationMerchant(t0+3_000L,1990L,"霸王茶姬","餐饮美食","已关联同期通知"))
+        assertEquals("霸王茶姬",target.get(notice.record.id)!!.bill.merchant)
+
+        // Another sparse WeChat notification placeholder gets replaced seamlessly when importing official WeChat CSV
+        val t1=t0+3600_000L
+        val sparse2=NotificationBillParser.parse(PaymentApps.WECHAT,"微信支付\n已支付 ¥26.00",t1)!!
+        val notice2=target.ingest(Capture(Source.NOTIFICATION,PaymentApps.WECHAT,"扣款 ¥26.00",t1),sparse2,requireReview=true) as IngestResult.Saved
+        val csv="交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注\n"+
+            "2026-12-08 13:00:05,商户消费,楼下便利店,便当,支出,26.00,零钱,支付成功,4200008888,/,\n"
+        val doc=read(csv.toByteArray())
+        assertEquals(1,LedgerCsvImport.apply(target,doc).imported)
+        assertNull(target.get(notice2.record.id))
+        assertEquals(1,target.all().count { it.bill.amountCents==2600L && it.bill.merchant=="楼下便利店" })
+    }
 }

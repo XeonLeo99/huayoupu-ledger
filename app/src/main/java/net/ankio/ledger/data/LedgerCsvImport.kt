@@ -397,11 +397,48 @@ object LedgerCsvImport {
         val db=store.writableDatabase
         db.beginTransaction()
         try {
+            val existing=store.all()
             val selected=select(store,document)
-            val count=store.merge(selected)
+            val upgraded=if(document.paymentStatement) matchedPlaceholderPairs(existing,selected) else emptyList()
+            val enriched=if(upgraded.isEmpty()) selected else {
+                val extraNotes=upgraded.associate { (newUid,old) -> newUid to old.note }
+                selected.map { record ->
+                    val oldNote=extraNotes[record.uid]?.takeIf(String::isNotBlank)
+                    if(oldNote!=null && oldNote !in record.note) {
+                        val merged=listOf(record.note,oldNote).filter(String::isNotBlank).joinToString("；")
+                        record.copy(note=if(merged.length>500)merged.take(499)+"…" else merged)
+                    } else record
+                }
+            }
+            upgraded.forEach { (_,old) -> store.delete(old.id) }
+            val count=store.merge(enriched)
             db.setTransactionSuccessful()
-            Result(count,document.records.size-count,document.errors.size,selected.count { it.state==RecordState.REVIEW },selected.count { it.excludedFromStats })
+            Result(count,document.records.size-count,document.errors.size,enriched.count { it.state==RecordState.REVIEW },enriched.count { it.excludedFromStats })
         } finally { db.endTransaction() }
+    }
+
+    private fun matchedPlaceholderPairs(existing:List<LedgerRecord>,selected:List<LedgerRecord>):List<Pair<String,LedgerRecord>> {
+        val placeholders=existing.filter { old ->
+            old.state==RecordState.REVIEW && old.capture.source==Source.NOTIFICATION &&
+                NotificationBillParser.isPlaceholderMerchant(old.bill.merchant)
+        }.toMutableList()
+        if(placeholders.isEmpty())return emptyList()
+        val pairs=mutableListOf<Pair<String,LedgerRecord>>()
+        for(record in selected) {
+            if(NotificationBillParser.isPlaceholderMerchant(record.bill.merchant))continue
+            val provider=paymentProvider(record.capture) ?: continue
+            val gross=record.bill.refund?.originalAmountCents ?: record.bill.amountCents ?: continue
+            val matches=placeholders.filter { old ->
+                paymentProvider(old.capture)==provider &&
+                    old.bill.direction==record.bill.direction &&
+                    old.bill.amountCents==gross &&
+                    kotlin.math.abs(record.bill.occurredAt-old.bill.occurredAt)<=180_000L
+            }
+            val match=matches.singleOrNull() ?: continue
+            placeholders.remove(match)
+            pairs+=record.uid to match
+        }
+        return pairs
     }
 
     private fun select(store:LedgerStore,document:Document):List<LedgerRecord> {

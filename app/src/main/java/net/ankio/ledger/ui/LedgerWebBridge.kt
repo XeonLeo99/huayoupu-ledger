@@ -6,6 +6,7 @@ import net.ankio.ledger.capture.ChannelSettings
 import net.ankio.ledger.core.Capture
 import net.ankio.ledger.core.Direction
 import net.ankio.ledger.core.Money
+import net.ankio.ledger.core.NotificationBillParser
 import net.ankio.ledger.core.ParsedBill
 import net.ankio.ledger.core.RecordState
 import net.ankio.ledger.core.Source
@@ -248,6 +249,13 @@ class LedgerWebBridge(private val activity: MainActivity) {
                 .put("captureMode",if(task?.optString("origin")?.startsWith("payment_auto:")==true)"page" else "")
                 .put("refundCandidateCount",if(record.bill.refund!=null&&record.state==RecordState.REVIEW)app.store.refundCandidates(id).size else 0)
                 .put("merchant",record.bill.merchant).put("category",record.bill.category)
+                .put("suggestedMerchants",JSONArray().apply {
+                    if(record.state==RecordState.REVIEW || NotificationBillParser.isPlaceholderMerchant(record.bill.merchant)) {
+                        app.store.suggestedMerchants(record.bill.amountCents).forEach { (m,c) ->
+                            put(JSONObject().put("merchant",m).put("category",c))
+                        }
+                    }
+                })
                 .put("requiresReimbursement",record.requiresReimbursement).put("excludedFromStats",record.excludedFromStats).put("accountUid",record.accountUid?:JSONObject.NULL)
                 .put("tags",JSONArray(BillTags.encode(record.tags))).put("note",record.note).put("amountCents",record.bill.amountCents?:JSONObject.NULL).put("direction",record.bill.direction?.name?:JSONObject.NULL)
                 .put("occurredAt",record.bill.occurredAt).put("state",record.state.name).put("source",record.capture.source.name)

@@ -37,7 +37,7 @@ const RecordExperience=(()=>{
  function render(){
   init();if(!draft)return;const editor=$('import'),active=!!draft.id;
   editor.classList.toggle('reference-record',active);editor.classList.toggle('income-record',active&&$('direction').dataset.value==='INCOME');$('record-panel').classList.toggle('reference-record-panel',active);$('record-shade').classList.toggle('reference-record-shade',active);
-  if(!active){restoreSupplement();placements.forEach(p=>p.home.after(p.node));editor.querySelectorAll('.record-value-shell').forEach(shell=>shell.replaceWith(shell.querySelector('input')));const back=editor.querySelector('.page-title .back');if(back._recordOriginalHTML!=null)back.innerHTML=back._recordOriginalHTML;const note=editor.querySelector('.note-row');note.querySelector('svg')?.remove();if(note._recordOriginalIcon&&!note.querySelector('i'))note.insertAdjacentHTML('afterbegin',note._recordOriginalIcon);const reimbursement=editor.querySelector('#bill-reimbursement-editor>span');if(reimbursement._recordOriginalHTML!=null)reimbursement.innerHTML=reimbursement._recordOriginalHTML;editor.querySelector('.merchant-row').style.removeProperty('max-width');$('note').placeholder='添加备注（可选）';['record-fields','record-attachment','record-supplement','record-close'].forEach(id=>{if($(id))$(id).hidden=true});return}
+  if(!active){restoreSupplement();placements.forEach(p=>p.home.after(p.node));editor.querySelectorAll('.record-value-shell').forEach(shell=>shell.replaceWith(shell.querySelector('input')));const back=editor.querySelector('.page-title .back');if(back._recordOriginalHTML!=null)back.innerHTML=back._recordOriginalHTML;const note=editor.querySelector('.note-row');note.querySelector('svg')?.remove();if(note._recordOriginalIcon&&!note.querySelector('i'))note.insertAdjacentHTML('afterbegin',note._recordOriginalIcon);const reimbursement=editor.querySelector('#bill-reimbursement-editor>span');if(reimbursement._recordOriginalHTML!=null)reimbursement.innerHTML=reimbursement._recordOriginalHTML;editor.querySelector('.merchant-row').style.removeProperty('max-width');$('note').placeholder='添加备注（可选）';['record-fields','record-attachment','record-supplement','record-close','record-merchant-suggestions'].forEach(id=>{if($(id))$(id).hidden=true});return}
   placements.forEach(p=>p.target.append(p.node));['record-fields','record-attachment','record-close'].forEach(id=>{if($(id))$(id).hidden=false});
   if(!$('record-close')){const close=document.createElement('button');close.type='button';close.id='record-close';close.setAttribute('aria-label','关闭账单详情');close.innerHTML=line('close');close.onclick=()=>cancelEditor();editor.querySelector('.page-title').append(close)}
   const back=editor.querySelector('.page-title .back');if(back._recordOriginalHTML==null)back._recordOriginalHTML=back.innerHTML;back.innerHTML=line('back');
@@ -51,7 +51,8 @@ const RecordExperience=(()=>{
    const excludedField=document.createElement('div');excludedField.className='reference-field record-excluded-field';excludedField.innerHTML=`<span>${line('receipt')}<span>不计收支</span></span><button id="record-excluded-switch" type="button" class="reference-switch" role="switch" aria-checked="false" aria-label="标记为不计收支"></button>`;
    excludedField.querySelector('button').onclick=()=>{if(!draft||working)return;draft.excludedFromStats=!draft.excludedFromStats;render();remember()};
    fields.append(account,category,time);move(reimbursement,fields);fields.append(excludedField);move(note,fields);
-   document.querySelector('#import .confirm-card').after(fields);
+   const suggestions=document.createElement('section');suggestions.id='record-merchant-suggestions';suggestions.className='record-merchant-suggestions';suggestions.hidden=true;
+   document.querySelector('#import .confirm-card').after(suggestions,fields);
    $('record-account').onclick=()=>AccountExperience.choose($('direction').dataset.value==='INCOME'?'选择存入账户':'选择支出账户',draft.accountUid,uid=>{draft.accountUid=uid;draft.accountSelectionSpecified=true;render();remember()});
    const toggle=document.createElement('button');toggle.id='record-reimbursement-switch';toggle.type='button';toggle.className='reference-switch';toggle.setAttribute('role','switch');toggle.setAttribute('aria-label','标记为待报销');toggle.onclick=()=>{const yes=$('reimbursement-yes').getAttribute('aria-pressed')!=='true';document.querySelectorAll('#bill-reimbursement-editor [data-reimbursement]').forEach(b=>b.setAttribute('aria-pressed',String((b.dataset.reimbursement==='true')===yes)));render();remember()};reimbursement.append(toggle);
    const advanced=document.createElement('details');advanced.id='record-supplement';advanced.hidden=true;advanced.innerHTML='<summary>标签与更多信息</summary>';
@@ -78,6 +79,22 @@ const RecordExperience=(()=>{
   const note=editor.querySelector('.note-row');if(!note.querySelector('svg')){note._recordOriginalIcon=note.querySelector('i')?.outerHTML;note.querySelector('i')?.remove();note.insertAdjacentHTML('afterbegin',line('bubble'))}$('note').placeholder='添加备注信息...';
   $('record-original').querySelector('span').textContent=(draft.history||[]).some(h=>h.hasScreenshot)||previewUrl?'原始付款截图（已智能识别）· 点击查看大图':'原始付款截图未保存';
   editor.querySelector('.card-heading .pending').textContent=draft.state==='POSTED'?(draft.excludedFromStats?'不计收支':(draft.source==='MANUAL'?'已入账':'已自动入账 ✓')):'待确认';
+  const sugBox=$('record-merchant-suggestions');
+  if(sugBox){
+   const placeholders=['微信支出','支付宝支出','未命名商户','未填写商户',''];
+   const showSug=draft.state==='REVIEW'&&placeholders.includes(String(draft._storedMerchant||draft.merchant||'').trim());
+   const items=Array.isArray(draft.suggestedMerchants)?draft.suggestedMerchants:[];
+   sugBox.hidden=!showSug;
+   if(showSug){
+    const hint=draft.source==='NOTIFICATION'?'微信/支付宝通知仅含金额 · 可点选常用商户，或导入账单/截图自动补全':'可点选常用或同金额商户快速补全';
+    sugBox.innerHTML=`<p class="merchant-suggest-hint">${hint}</p>`+(items.length?`<div class="merchant-chips">${items.map(it=>`<button type="button" class="merchant-chip" data-suggest-merchant="${escapeText(it.merchant)}" data-suggest-category="${escapeText(it.category||'其他')}">${escapeText(it.merchant)}</button>`).join('')}</div>`:'');
+    sugBox.querySelectorAll('[data-suggest-merchant]').forEach(btn=>btn.onclick=()=>{
+     $('merchant').value=btn.dataset.suggestMerchant;
+     if(btn.dataset.suggestCategory&&($('category').textContent==='其他'||!$('category').textContent)) $('category').textContent=btn.dataset.suggestCategory;
+     render();remember();
+    });
+   }
+  }
   mirror('merchant');mirror('amount');updateAmountSign();
  }
  return {init,render,manualFields,manualValues,setManualAccount,state:()=>({...manual}),restore,showSupplement,restoreSupplement};

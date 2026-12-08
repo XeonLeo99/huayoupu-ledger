@@ -72,4 +72,28 @@ class NotificationBillParserTest {
             assertNull(noise,NotificationBillParser.parse(PaymentApps.ALIPAY,noise,200L))
         }
     }
+
+    @Test fun extractsExtendedWechatMerchantLabelsAndCorrelatesConcurrentCommerceClues() {
+        val noColon=NotificationBillParser.parse(PaymentApps.WECHAT,
+            "微信支付\n付款金额 ¥19.90\n收款方 瑞幸咖啡",1_000L)!!
+        assertEquals("瑞幸咖啡",noColon.merchant)
+        assertEquals("餐饮美食",noColon.category)
+
+        val prefixed=NotificationBillParser.parse(PaymentApps.WECHAT,
+            "微信支付\n【麦当劳】已支付 32.50 元",2_000L)!!
+        assertEquals("麦当劳",prefixed.merchant)
+
+        val sparse=NotificationBillParser.parse(PaymentApps.WECHAT,
+            "微信支付\n已支付 ¥28.00",50_000L)!!
+        assertEquals("微信支出",sparse.merchant)
+        assertTrue(NotificationBillParser.isPlaceholderMerchant(sparse.merchant))
+
+        val buffer=NotificationBillParser.ClueBuffer()
+        val clue=NotificationBillParser.extractCommerceClue("com.sankuai.meituan.takeoutnew",
+            "美团外卖\n您的订单已支付，商家【霸王茶姬】正在接单",42_000L)!!
+        buffer.record(clue)
+        val matched=buffer.matchForBill(sparse)!!
+        assertEquals("霸王茶姬",matched.merchant)
+        assertEquals("美团外卖",matched.appLabel)
+    }
 }

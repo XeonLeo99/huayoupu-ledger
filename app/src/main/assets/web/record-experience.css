@@ -35,6 +35,11 @@
 .reference-record .amount-field .record-value{display:block}
 .reference-record #amount::-webkit-inner-spin-button,.reference-record #amount::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
 .reference-record .refund-summary{width:100%;margin:9px 0 0;padding:0;line-height:1.7;font-size:12px;color:#24785f;white-space:normal}
+.record-merchant-suggestions{background:#f7fbf9;border:1px solid #d9ebe2;border-radius:18px;padding:10px 14px;margin:0 0 14px}
+.merchant-suggest-hint{margin:0;font-size:12px;line-height:1.5;color:#4a675c}
+.merchant-chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.merchant-chip{min-height:34px;padding:5px 12px;border-radius:16px;border:1px solid #c5dfd2;background:#fff;color:#1b523d;font-size:12px;font-weight:500}
+.merchant-chip:active{background:#e3f3eb}
 .reference-record-fields{background:linear-gradient(125deg,#ffffffef,#fdfefe);border-radius:24px;padding:4px 14px;margin:0 0 19px;box-shadow:0 7px 22px #8ba3b00c}
 .reference-record.income-record #bill-reimbursement-editor{display:none}
 .reference-record .reference-field,.reference-record #bill-reimbursement-editor,.reference-record .note-row{display:flex;align-items:center;justify-content:space-between;min-height:44px;gap:10px;margin:0!important;padding:0!important;border:0!important;box-sizing:border-box}

@@ -208,6 +208,53 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
         return exact?.id?.let(::get)
     }
 
+    /** If a commerce app notification arrives right after a sparse WeChat/Alipay placeholder notice, enrich it safely. */
+    @Synchronized fun enrichPendingNotificationMerchant(occurredAt:Long,amountCents:Long?,merchant:String,category:String,reason:String):Boolean {
+        if(NotificationBillParser.isPlaceholderMerchant(merchant) || merchant.isBlank())return false
+        val db=writableDatabase
+        db.beginTransaction()
+        try {
+            val target=query("state='REVIEW' AND source='NOTIFICATION' AND occurred_at BETWEEN ? AND ?",
+                arrayOf((occurredAt-20_000L).toString(),(occurredAt+5_000L).toString()))
+                .filter { NotificationBillParser.isPlaceholderMerchant(it.bill.merchant) &&
+                    (amountCents==null || it.bill.amountCents==amountCents) && it.note.isBlank() }
+                .singleOrNull() ?: return false
+            val updatedBill=target.bill.copy(merchant=merchant,category=if(category=="其他")target.bill.category else category,reason=reason)
+            check(db.update("records",ContentValues().apply {
+                put("merchant",updatedBill.merchant)
+                put("category",updatedBill.category)
+                put("reason",reason)
+            },"id=?",arrayOf(target.id.toString()))==1)
+            linkMerchantIcon(db,target.id,updatedBill.merchant,null)
+            db.setTransactionSuccessful()
+            return true
+        } finally { db.endTransaction() }
+    }
+
+    /** Suggest real historical merchants (prioritizing exact amount matches) for sparse notification drafts. */
+    @Synchronized fun suggestedMerchants(amountCents:Long?,limit:Int=6):List<Pair<String,String>> {
+        val db=readableDatabase
+        val placeholders=NotificationBillParser.placeholderMerchants.joinToString(",") { "'$it'" }
+        val result=linkedMapOf<String,String>()
+        if(amountCents!=null && amountCents>0) {
+            db.rawQuery("""SELECT merchant,category FROM records r WHERE state='POSTED' AND excluded_from_stats=0
+                AND amount=? AND merchant NOT IN ($placeholders) AND NOT EXISTS(SELECT 1 FROM record_deletions d WHERE d.record_id=r.id)
+                GROUP BY merchant ORDER BY COUNT(*) DESC, MAX(occurred_at) DESC LIMIT ?""",
+                arrayOf(amountCents.toString(),limit.toString())).use { c ->
+                while(c.moveToNext()) result.putIfAbsent(c.getString(0),c.getString(1))
+            }
+        }
+        if(result.size<limit) {
+            db.rawQuery("""SELECT merchant,category FROM records r WHERE state='POSTED' AND excluded_from_stats=0
+                AND merchant NOT IN ($placeholders) AND NOT EXISTS(SELECT 1 FROM record_deletions d WHERE d.record_id=r.id)
+                GROUP BY merchant ORDER BY COUNT(*) DESC, MAX(occurred_at) DESC LIMIT ?""",
+                arrayOf(limit.toString())).use { c ->
+                while(c.moveToNext() && result.size<limit) result.putIfAbsent(c.getString(0),c.getString(1))
+            }
+        }
+        return result.entries.map { it.key to it.value }
+    }
+
     private fun createRefunds(db: SQLiteDatabase) {
         val columns=db.rawQuery("PRAGMA table_info(records)",null).use { c -> buildSet { while(c.moveToNext())add(c.getString(1)) } }
         mapOf("refund_provider" to "TEXT","refund_original" to "INTEGER","refund_amount" to "INTEGER",
@@ -433,6 +480,27 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
                 val supplemented = bill.reliable && appendPaymentScreenshot(db, original, capture, screenshot)
                 db.setTransactionSuccessful()
                 return if (supplemented || promoted || original!=previous) IngestResult.Saved(requireNotNull(get(original.id)), supplemented=supplemented) else IngestResult.DuplicateSkipped
+            }
+            val placeholderMatch=if(!requireReview && capture.source in setOf(Source.IMAGE,Source.OCR) &&
+                bill.reliable && bill.direction==Direction.EXPENSE && bill.amountCents!=null &&
+                !NotificationBillParser.isPlaceholderMerchant(bill.merchant)) {
+                val capProvider=paymentProvider(capture)
+                query("state='REVIEW' AND source='NOTIFICATION' AND direction='EXPENSE' AND amount=? AND occurred_at BETWEEN ? AND ?",
+                    arrayOf(bill.amountCents.toString(),(bill.occurredAt-900_000L).toString(),(bill.occurredAt+900_000L).toString()))
+                    .filter { old -> NotificationBillParser.isPlaceholderMerchant(old.bill.merchant) &&
+                        capProvider!=null && paymentProvider(old.capture)==capProvider && !identitiesConflict(old,capture,bill) }
+                    .singleOrNull()
+            } else null
+            if(placeholderMatch!=null) {
+                val upgradedBill=bill.copy(reason="")
+                val upgraded=placeholderMatch.copy(bill=upgradedBill,state=RecordState.POSTED,reason="",duplicateId=null)
+                check(db.update("records",values(upgraded),"id=?",arrayOf(upgraded.id.toString()))==1)
+                AccountPostings.synchronize(db,upgraded.id,assignDefault=true)
+                persistIdentities(db,upgraded.id,(upgraded.identities+incomingIdentities).distinct())
+                linkMerchantIcon(db,upgraded.id,upgraded.bill.merchant,merchantIcon)
+                val supplemented=appendPaymentScreenshot(db,upgraded,capture,screenshot)
+                db.setTransactionSuccessful()
+                return IngestResult.Saved(requireNotNull(get(upgraded.id)),updated=true,supplemented=supplemented)
             }
             val automaticCandidates=automaticPaymentCandidates(capture,bill)
             val automaticCandidate=automaticCandidates.firstOrNull { isAutomaticPayment(it) }
