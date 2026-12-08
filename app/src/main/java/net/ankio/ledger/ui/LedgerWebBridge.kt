@@ -17,9 +17,16 @@ import net.ankio.ledger.data.AccountType
 import net.ankio.ledger.data.AccountBanks
 import net.ankio.ledger.data.AccountTransfers
 import net.ankio.ledger.data.AccountTransfer
+import net.ankio.ledger.data.AccountValuations
+import net.ankio.ledger.data.PendingValuation
+import net.ankio.ledger.data.PendingValuations
 import net.ankio.ledger.data.AccountDetailReadView
 import net.ankio.ledger.data.CustomCategory
 import net.ankio.ledger.data.LedgerReadView
+import net.ankio.ledger.data.RecurringFrequency
+import net.ankio.ledger.data.RecurringKind
+import net.ankio.ledger.data.RecurringPlan
+import net.ankio.ledger.data.RecurringPlans
 import net.ankio.ledger.data.paymentProvider
 import net.ankio.ledger.ledger
 import org.json.JSONArray
@@ -173,11 +180,16 @@ class LedgerWebBridge(private val activity: MainActivity) {
         val accounts = JSONArray()
         val defaultAccountUid=app.store.defaultAccount()?.uid
         val channelDefaults=app.store.channelDefaultAccounts()
+        val valuationTotals=AccountValuations(app.store).list().groupBy { it.accountUid }
+            .mapValues { (_,items)->items.sumOf { it.deltaCents } }
         app.store.accounts().forEach { account ->
+            val profitCents=valuationTotals[account.uid]?:0L
             accounts.put(JSONObject().put("id", account.id).put("uid", account.uid)
                 .put("name", account.name).put("description", account.description)
                 .put("amountCents", account.amountCents).put("kind", account.kind).put("type", account.type.name)
                 .put("includedInAssets",account.includedInAssets)
+                .put("totalProfitCents",profitCents)
+                .put("netInvestedCents",account.amountCents-profitCents)
                 .put("isDefault",defaultAccountUid==account.uid)
                 .put("isWechatDefault",channelDefaults["wechat"]==account.uid)
                 .put("isAlipayDefault",channelDefaults["alipay"]==account.uid))
@@ -203,11 +215,15 @@ class LedgerWebBridge(private val activity: MainActivity) {
             .put("pendingDeletion",app.store.pendingDeletion()?.let { JSONObject().put("id",it.id).put("expiresAt",it.expiresAt) }?:JSONObject.NULL)
             .put("records", records).put("recognitionTasks",tasks).put("channels", channels)
             .put("accounts", accounts).put("customCategories", custom)
+            .put("recurringPlans",JSONArray().apply { RecurringPlans(app.store).list().forEach { put(recurringPlanJson(it)) } })
+            .put("pendingValuations",JSONArray().apply { PendingValuations(app.store).list().forEach { put(pendingValuationJson(it)) } })
             .put("bankOptions",JSONArray().apply { AccountBanks.entries.forEach {
-                put(JSONObject().put("kind",it.kind).put("label",it.label).put("icon",it.icon))
+                put(JSONObject().put("kind",it.kind).put("label",it.label).put("icon",it.icon)
+                    .put("badge",it.badge).put("color",it.color))
             } })
             .put("captureHealth",app.captureHealth.snapshot())
             .put("automationRunning", net.ankio.ledger.capture.CaptureRuntime.running && net.ankio.ledger.capture.ScreenCaptureService.current != null)
+            .put("backgroundPrefs", JSONObject().put("hideFromRecents", app.channels.hideFromRecents()).put("statusNotification", app.channels.statusNotification()))
             .put("wechatAutoConsented",app.channels.wechatAutoConsented())
             .put("automatic",JSONObject().put("enabled",app.channels.automaticEnabled()).put("applications",applications))
             .put("screenshotStorage",app.screenshots.stats())
@@ -465,7 +481,7 @@ class LedgerWebBridge(private val activity: MainActivity) {
         val kind = string(input, "kind", 16)
         checkInput(kind in LedgerAccount.KINDS, "账户图标类型无效")
         val name=enteredName.ifBlank { AccountBanks.entries.firstOrNull { it.kind==kind }?.label ?: when(kind) {
-            "bank"->"银行卡";"alipay"->"支付宝";"wechat"->"微信";"cash"->"现金";else->"其他账户"
+            "bank"->"银行卡";"alipay"->"支付宝";"wechat"->"微信";"cash"->"现金";"invest"->"理财账户";"fund"->"公积金";else->"其他账户"
         } }
         val type = when (string(input, "type", 16)) {
             "ASSET" -> AccountType.ASSET
@@ -557,6 +573,161 @@ class LedgerWebBridge(private val activity: MainActivity) {
         AccountTransfers(app.store).delete(uid);app.changed();JSONObject().put("ok",true).toString()
     }catch(error:Exception){failure(error.message?:"转账删除失败").toString()}
 
+    private fun parseSignedCents(raw:String):Long {
+        val text=raw.trim()
+        checkInput(Regex("-?\\d+(?:\\.\\d{1,2})?").matches(text),"金额最多两位小数")
+        val magnitude=Money.parseCents(text.removePrefix("-")) ?: throw InvalidInput("金额无效或过大")
+        return if(text.startsWith("-"))-magnitude else magnitude
+    }
+
+    @JavascriptInterface
+    fun accountValuations(uid:String,month:String,offset:Int):String=try {
+        checkInput(uid.length==36,"账户标识无效")
+        AccountValuations(app.store).page(uid,month,offset).put("ok",true).toString()
+    }catch(error:Exception){failure(error.message?:"盈亏记录读取失败").toString()}
+
+    @JavascriptInterface
+    fun saveValuation(json:String):String=try {
+        checkInput(json.length<=MAX_INPUT_LENGTH,"盈亏数据过大")
+        val input=JSONObject(json)
+        val accountUid=string(input,"accountUid",36)
+        val date=string(input,"date",10).trim()
+        val note=if(input.has("note") && !input.isNull("note")) string(input,"note",200).trim() else ""
+        val uid=if(input.isNull("uid") || !input.has("uid"))java.util.UUID.randomUUID().toString() else string(input,"uid",36)
+        val delta=if(input.has("delta") && !input.isNull("delta") && string(input,"delta",32).isNotBlank())
+            parseSignedCents(string(input,"delta",32)) else null
+        val marketValue=if(input.has("marketValue") && !input.isNull("marketValue") && string(input,"marketValue",32).isNotBlank())
+            parseSignedCents(string(input,"marketValue",32)) else null
+        val saved=AccountValuations(app.store).record(accountUid,date,delta,marketValue,note,uid)
+        app.changed()
+        JSONObject().put("ok",true).put("valuation",valuationJson(saved)).toString()
+    }catch(error:Exception){failure(error.message?:"盈亏保存失败").toString()}
+
+    private fun valuationJson(saved:net.ankio.ledger.data.AccountValuation)=JSONObject()
+        .put("uid",saved.uid).put("deltaCents",saved.deltaCents)
+        .put("balanceAfterCents",saved.balanceAfterCents).put("date",saved.date)
+
+    private fun pendingValuationJson(item:PendingValuation)=JSONObject()
+        .put("uid",item.uid).put("providerPackage",item.providerPackage)
+        .put("providerLabel",item.providerLabel).put("deltaCents",item.deltaCents)
+        .put("occurredAt",item.occurredAt).put("summary",item.summary)
+        .put("status",item.status).put("accountUid",item.accountUid?:JSONObject.NULL)
+
+    @JavascriptInterface
+    fun confirmPendingValuation(uid:String,accountUid:String):String=try {
+        checkInput(uid.length==36,"收益记录标识无效")
+        checkInput(accountUid.length==36,"请选择理财账户")
+        val saved=PendingValuations(app.store).confirm(uid,accountUid)
+        app.changed()
+        JSONObject().put("ok",true).put("valuation",valuationJson(saved)).toString()
+    }catch(error:Exception){failure(error.message?:"收益确认失败").toString()}
+
+    @JavascriptInterface
+    fun dismissPendingValuation(uid:String):String=try {
+        checkInput(uid.length==36,"收益记录标识无效")
+        PendingValuations(app.store).dismiss(uid)
+        app.changed()
+        JSONObject().put("ok",true).toString()
+    }catch(error:Exception){failure(error.message?:"忽略收益失败").toString()}
+
+    @JavascriptInterface
+    fun importWealthImage(accountUid:String)=onMain { activity.importWealthImage(accountUid) }
+
+    @JavascriptInterface
+    fun deleteValuation(uid:String):String=try {
+        checkInput(uid.length==36,"记录标识无效")
+        AccountValuations(app.store).delete(uid);app.changed();JSONObject().put("ok",true).toString()
+    }catch(error:Exception){failure(error.message?:"盈亏记录删除失败").toString()}
+
+    private fun recurringPlanJson(plan:RecurringPlan)=JSONObject()
+        .put("uid",plan.uid).put("name",plan.name).put("kind",plan.kind.name)
+        .put("fromUid",plan.fromUid).put("toUid",plan.toUid?:JSONObject.NULL)
+        .put("category",plan.category).put("amountCents",plan.amountCents)
+        .put("frequency",plan.frequency.name).put("dayValue",plan.dayValue)
+        .put("nextRunDate",plan.nextRunDate).put("skipWeekend",plan.skipWeekend)
+        .put("autoPost",plan.autoPost).put("enabled",plan.enabled)
+        .put("lastRunDate",plan.lastRunDate?:JSONObject.NULL).put("note",plan.note)
+        .put("matchByNotification",plan.matchByNotification).put("matchKeywords",plan.matchKeywords)
+
+    @JavascriptInterface
+    fun recurringPlans():String=try {
+        JSONObject().put("ok",true).put("plans",JSONArray().apply {
+            RecurringPlans(app.store).list().forEach { put(recurringPlanJson(it)) }
+        }).toString()
+    }catch(error:Exception){failure(error.message?:"周期计划读取失败").toString()}
+
+    @JavascriptInterface
+    fun saveRecurringPlan(json:String):String=try {
+        checkInput(json.length<=MAX_INPUT_LENGTH,"计划数据过大")
+        val input=JSONObject(json)
+        val kind=RecurringKind.valueOf(string(input,"kind",16))
+        val frequency=RecurringFrequency.valueOf(string(input,"frequency",16))
+        val dayValue=integer(input,"dayValue",1,31).toInt()
+        val amountRaw=string(input,"amount",32).trim()
+        checkInput(DECIMAL.matches(amountRaw),"请输入有效金额，最多两位小数")
+        val amount=Money.parseCents(amountRaw)?.takeIf { it>0 } ?: throw InvalidInput("请输入大于零的金额")
+        val nextRun=if(input.has("nextRunDate") && !input.isNull("nextRunDate") && string(input,"nextRunDate",10).isNotBlank())
+            string(input,"nextRunDate",10).trim()
+        else RecurringPlans.initialAnchor(java.time.LocalDate.now(),frequency,dayValue).toString()
+        val plan=RecurringPlan(
+            uid=if(!input.has("uid") || input.isNull("uid"))java.util.UUID.randomUUID().toString() else string(input,"uid",36),
+            name=string(input,"name",40).trim(),
+            kind=kind,
+            fromUid=string(input,"fromUid",36),
+            toUid=if(!input.has("toUid") || input.isNull("toUid"))null else string(input,"toUid",36),
+            category=if(input.has("category") && !input.isNull("category"))string(input,"category",40).trim().ifBlank { "投资理财" } else "投资理财",
+            amountCents=amount,
+            frequency=frequency,
+            dayValue=dayValue,
+            nextRunDate=nextRun,
+            skipWeekend=if(input.has("skipWeekend"))input.getBoolean("skipWeekend") else true,
+            autoPost=if(input.has("autoPost"))input.getBoolean("autoPost") else true,
+            enabled=if(input.has("enabled"))input.getBoolean("enabled") else true,
+            lastRunDate=if(!input.has("lastRunDate") || input.isNull("lastRunDate"))null else string(input,"lastRunDate",10),
+            note=if(input.has("note") && !input.isNull("note"))string(input,"note",500).trim() else "",
+            matchByNotification=input.optBoolean("matchByNotification",false),
+            matchKeywords=if(input.has("matchKeywords") && !input.isNull("matchKeywords"))string(input,"matchKeywords",200).trim() else "",
+        )
+        val plans=RecurringPlans(app.store)
+        val saved=plans.save(plan)
+        if(saved.enabled && !saved.matchByNotification)plans.runDue()
+        app.changed()
+        JSONObject().put("ok",true).put("plan",recurringPlanJson(plans.get(saved.uid) ?: saved)).toString()
+    }catch(error:Exception){failure(error.message?:"定投计划保存失败").toString()}
+
+    @JavascriptInterface
+    fun deleteRecurringPlan(uid:String):String=try {
+        checkInput(uid.length==36,"计划标识无效")
+        RecurringPlans(app.store).delete(uid);app.changed();JSONObject().put("ok",true).toString()
+    }catch(error:Exception){failure(error.message?:"计划删除失败").toString()}
+
+    @JavascriptInterface
+    fun toggleRecurringPlan(uid:String,enabled:Boolean):String=try {
+        checkInput(uid.length==36,"计划标识无效")
+        val plans=RecurringPlans(app.store)
+        val updated=plans.setEnabled(uid,enabled)
+        if(enabled)plans.runDue()
+        app.changed()
+        JSONObject().put("ok",true).put("plan",recurringPlanJson(plans.get(uid) ?: updated)).toString()
+    }catch(error:Exception){failure(error.message?:"状态切换失败").toString()}
+
+    @JavascriptInterface
+    fun runRecurringPlanNow(uid:String):String=try {
+        checkInput(uid.length==36,"计划标识无效")
+        RecurringPlans(app.store).executeNow(uid);app.changed();JSONObject().put("ok",true).toString()
+    }catch(error:Exception){failure(error.message?:"立即执行失败").toString()}
+
+    @JavascriptInterface
+    fun convertRecordToTransfer(recordId:Long,toAccountUid:String,fromAccountUid:String):String=try {
+        checkInput(recordId in 1..MAX_SAFE_INTEGER,"账单编号无效")
+        checkInput(toAccountUid.length==36,"转入账户无效")
+        checkInput(fromAccountUid.isEmpty() || fromAccountUid.length==36,"转出账户无效")
+        val saved=synchronized(app.store) {
+            app.store.convertToTransfer(recordId,toAccountUid,fromAccountUid.takeIf { it.isNotBlank() }).also { app.changed() }
+        }
+        JSONObject().put("ok",true).put("transfer",transferJson(saved)).toString()
+    }catch(error:Exception){failure(error.message?:"转为转账失败").toString()}
+
     @JavascriptInterface
     fun deleteAccount(id: Long): String = try {
         checkInput(id in 1..MAX_SAFE_INTEGER, "账户编号无效")
@@ -631,6 +802,7 @@ class LedgerWebBridge(private val activity: MainActivity) {
                 if(!app.channels.captureEnabled())net.ankio.ledger.capture.CaptureRuntime.stopSafely()
             }
             net.ankio.ledger.capture.ScreenCaptureService.current?.checkPaymentPages()
+            net.ankio.ledger.capture.ServiceStatusNotification.sync(app)
             app.changed()
         }
         JSONObject().put("ok",true).toString()
@@ -650,6 +822,7 @@ class LedgerWebBridge(private val activity: MainActivity) {
                 if(app.channels.selectedAutoPackages().isEmpty())app.channels.setAutomaticEnabled(false)
                 net.ankio.ledger.capture.ScreenCaptureService.current?.checkPaymentPages()
                 if(!app.channels.captureEnabled())net.ankio.ledger.capture.CaptureRuntime.stopSafely()
+                net.ankio.ledger.capture.ServiceStatusNotification.sync(app)
                 app.changed()
             }
         }
@@ -668,9 +841,31 @@ class LedgerWebBridge(private val activity: MainActivity) {
             net.ankio.ledger.capture.ScreenCaptureService.current?.cancelAutomaticRecognition()
             if(app.channels.captureEnabled())runCatching { net.ankio.ledger.capture.CaptureRuntime.refreshHealth() }
             else net.ankio.ledger.capture.CaptureRuntime.stopSafely()
+            net.ankio.ledger.capture.ServiceStatusNotification.sync(app)
             app.changed()
         }
     }
+
+    @JavascriptInterface
+    fun setHideFromRecents(enabled:Boolean):String = try {
+        app.channels.setHideFromRecents(enabled)
+        onMain {
+            activity.applyRecentsVisibility()
+            app.changed()
+        }
+        JSONObject().put("ok",true).put("hideFromRecents",enabled).toString()
+    } catch(_:Exception) { failure("无法更新后台隐藏设置").toString() }
+
+    @JavascriptInterface
+    fun setStatusNotification(enabled:Boolean):String = try {
+        app.channels.setStatusNotification(enabled)
+        onMain {
+            if(enabled)activity.requestStatusNotificationPermission()
+            net.ankio.ledger.capture.ServiceStatusNotification.sync(app)
+            app.changed()
+        }
+        JSONObject().put("ok",true).put("statusNotification",enabled).toString()
+    } catch(_:Exception) { failure("无法更新状态栏常驻图标设置").toString() }
 
     @JavascriptInterface
     fun setScreenshotRetention(days:Int):String = try {

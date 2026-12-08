@@ -39,7 +39,7 @@ sealed class IngestResult {
 
 data class DeletedRecord(val id:Long,val expiresAt:Long)
 
-class LedgerStore(context: Context, private val name: String = "ledger.db", private val screenshots: ScreenshotStore = ScreenshotStore.get(context)) : SQLiteOpenHelper(context, name, null, 14) {
+class LedgerStore(context: Context, private val name: String = "ledger.db", private val screenshots: ScreenshotStore = ScreenshotStore.get(context)) : SQLiteOpenHelper(context, name, null, 16) {
     internal val reimbursementContext: Context = context.applicationContext
     internal val reimbursementDirectory = java.io.File(context.filesDir, "reimbursement-originals/" + UUID.nameUUIDFromBytes(name.toByteArray()).toString())
     private fun imageOwner(id: Long) = "ledger:$name:$id"
@@ -83,13 +83,19 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
         ReimbursementStore.createSchema(db)
         AccountPostings.create(db)
         AccountTransfers.createSchema(db)
+        AccountValuations.createSchema(db)
+        PendingValuations.createSchema(db)
+        RecurringPlans.createSchema(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if(oldVersion<13)upgradeLegacy(db,oldVersion,13)
-        check(oldVersion in 1..13 && newVersion==14) { "Unsupported database migration $oldVersion → $newVersion" }
+        check(oldVersion in 1..15 && newVersion==16) { "Unsupported database migration $oldVersion → $newVersion" }
         AccountPostings.create(db)
         AccountTransfers.createSchema(db)
+        AccountValuations.createSchema(db)
+        PendingValuations.createSchema(db)
+        RecurringPlans.createSchema(db)
     }
 
     private fun upgradeLegacy(db:SQLiteDatabase,oldVersion:Int,newVersion:Int) {
@@ -457,10 +463,14 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
                 return IngestResult.Saved(requireNotNull(get(target.id)),supplemented=supplemented)
                 }
             }
+            val nearbyRecurring = bill.direction==Direction.EXPENSE &&
+                bill.amountCents?.let { cents -> RecurringPlans.hasNearbyTransfer(db,cents,bill.occurredAt) }==true
             val reason = if(refundedPaymentCandidate!=null) "疑似为已退款账单的原付款页面，请核对后保存"
-                else if (possible != null) "疑似与已有账单重复，请核对后保存" else bill.reason
+                else if (possible != null) "疑似与已有账单重复，请核对后保存"
+                else if (nearbyRecurring) "近2日已有同金额定投转账，请核对避免重复"
+                else bill.reason
             val record = LedgerRecord(capture = capture, bill = bill.copy(reason = reason),
-                state = if (!requireReview && bill.reliable && bill.amountCents != null && bill.direction != null && possible == null)
+                state = if (!requireReview && !nearbyRecurring && bill.reliable && bill.amountCents != null && bill.direction != null && possible == null)
                     RecordState.POSTED else RecordState.REVIEW,
                 reason = reason,
                 duplicateId = possible?.id)
@@ -1216,6 +1226,9 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
                 AccountTransfers.requireNoHistory(db,account.uid)
                 db.update("records",ContentValues().apply { putNull("account_uid");put("account_effect",0) },"account_uid=?",arrayOf(account.uid))
                 AccountPostings.clearDeletedAccount(db,account.uid)
+                AccountValuations.deleteForAccount(db,account.uid)
+                PendingValuations.deleteForAccount(db,account.uid)
+                RecurringPlans.deleteForAccount(db,account.uid)
                 db.delete("accounts","id=?",arrayOf(id.toString()))
             }
             db.setTransactionSuccessful()
@@ -1258,13 +1271,45 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
             arrayOf(category.direction.name, category.name))
     }
 
+    @Synchronized internal fun insertPendingRecurringRecord(db:SQLiteDatabase,record:LedgerRecord,accountUid:String):LedgerRecord {
+        val pending=record.copy(state=RecordState.REVIEW,accountUid=accountUid,accountEffect=0)
+        val id=db.insertOrThrow("records",null,values(pending))
+        persistIdentities(db,id,identities(pending))
+        insertHistory(db,id,RecordCaptureHistory(1,pending.capture.receivedAt,"payment",pending.bill.amountCents,0,pending.capture.text,false))
+        linkMerchantIcon(db,id,pending.bill.merchant,null)
+        return requireNotNull(get(id))
+    }
+
+    @Synchronized fun convertToTransfer(recordId:Long,toAccountUid:String,fromAccountUid:String?=null):AccountTransfer {
+        val db=writableDatabase
+        db.beginTransaction()
+        try {
+            val record=requireNotNull(get(recordId)) { "账单已不存在" }
+            require(record.bill.direction==Direction.EXPENSE && record.bill.refund==null) { "仅普通支出账单可转为账户转账" }
+            val amount=requireNotNull(record.bill.amountCents?.takeIf { it>0 }) { "账单金额无效，不能转为转账" }
+            val from=fromAccountUid ?: record.accountUid ?: defaultAccount()?.uid ?: throw IllegalArgumentException("请先选择转出账户")
+            val transfer=AccountTransfer(
+                fromUid=from,
+                toUid=toAccountUid,
+                amountCents=amount,
+                occurredAt=record.bill.occurredAt,
+                note=listOfNotNull(record.bill.merchant.takeIf { it.isNotBlank() && it!="未填写商户" },record.note.takeIf { it.isNotBlank() }).joinToString(" · ").take(500),
+            )
+            val saved=AccountTransfers(this).save(transfer)
+            delete(recordId)
+            db.setTransactionSuccessful()
+            return saved
+        } finally { db.endTransaction() }
+    }
+
     @Synchronized
     fun merge(records: List<LedgerRecord>, accounts: List<LedgerAccount> = emptyList(),
               categories: List<CustomCategory> = emptyList()): Int = mergeRestored(records,accounts,categories,emptyList())
 
     /** Snapshot restore applies the net of all missing bill/transfer UUIDs once per existing account. */
     @Synchronized internal fun mergeRestored(records:List<LedgerRecord>,accounts:List<LedgerAccount>,
-              categories:List<CustomCategory>,transfers:List<AccountTransfer>):Int {
+              categories:List<CustomCategory>,transfers:List<AccountTransfer>,
+              valuations:List<AccountValuation> = emptyList(),recurringPlans:List<RecurringPlan> = emptyList()):Int {
         val db = writableDatabase
         db.beginTransaction()
         try {
@@ -1302,6 +1347,11 @@ class LedgerStore(context: Context, private val name: String = "ledger.db", priv
             AccountTransfers(this).restore(transfers,existingAccounts).forEach { (uid,delta)->
                 deltas[uid]=Math.addExact(deltas[uid]?:0L,delta)
             }
+            require(valuations.map { it.uid }.distinct().size==valuations.size) { "盈亏记录标识重复" }
+            AccountValuations(this).restore(valuations,existingAccounts).forEach { (uid,delta)->
+                deltas[uid]=Math.addExact(deltas[uid]?:0L,delta)
+            }
+            RecurringPlans(this).restore(recurringPlans)
             // A bill may offset a transfer or another bill in the same snapshot. Only
             // final balances are meaningful; replay order must not cause temporary overflow.
             deltas.forEach { (uid,delta)->AccountPostings.adjust(db,uid,delta) }

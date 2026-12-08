@@ -44,7 +44,7 @@ internal object PaymentBillFile {
         val files=mutableMapOf<String,ByteArray>()
         var remaining=24*1024*1024
         try {
-            ZipInputStream(raw.inputStream(),password).use { archive ->
+            ZipInputStream(raw.inputStream(),password,java.nio.charset.Charset.forName("GB18030")).use { archive ->
                 var entries=0
                 while(true) {
                     val entry=archive.nextEntry ?: break

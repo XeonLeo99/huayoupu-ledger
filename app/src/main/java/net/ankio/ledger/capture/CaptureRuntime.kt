@@ -62,6 +62,7 @@ class CaptureRuntime private constructor(private val service:ScreenCaptureServic
             if(!wasRunning)app.executionLog.event("system","capture_service","accessibility_runtime_started")
             app.captureHealth.clearNotice();service.checkPaymentPages();app.captureQueue.resume()
         }
+        ServiceStatusNotification.sync(service)
         app.changed()
     }
     private fun awake()=service.getSystemService(PowerManager::class.java).isInteractive &&
@@ -134,6 +135,7 @@ class CaptureRuntime private constructor(private val service:ScreenCaptureServic
     private fun stop() {
         val wasRunning=running
         running=false;stopSensor()
+        ServiceStatusNotification.sync(service)
         if(wasRunning) { service.captureServiceStopped();service.ledger.changed() }
     }
     override fun onAccuracyChanged(sensor:Sensor?,accuracy:Int)=Unit

@@ -11,10 +11,10 @@ object NotificationBillParser {
     )
     private val hardExcluded=Regex("验证码|密码|退款|撤销|待支付|支付失败|扣款失败|取消|未支付|还款|提现|收款成功|入账成功|(?:零钱|余额|账户|钱包)充值|充值成功")
     private val promoKeyword=Regex("优惠券|满[0-9]+减")
-    private val completedPayment=Regex("支付成功|付款成功|扣款成功|交易成功|消费成功")
-    private val result=Regex("支付成功|付款成功|扣款成功|交易成功|消费成功|(?:您|您有一笔|账户|银行卡|信用卡|尾号[0-9]{4}.{0,12})(?:已|发生|有一笔)?(?:支出|消费|扣款)")
+    private val completedPayment=Regex("支付成功|付款成功|扣款成功|交易成功|消费成功|买入成功|申购成功|定投成功")
+    private val result=Regex("支付成功|付款成功|扣款成功|交易成功|消费成功|买入成功|申购成功|定投成功|自动扣款|(?:您|您有一笔|账户|银行卡|信用卡|尾号[0-9]{4}.{0,12})(?:已|发生|有一笔)?(?:支出|消费|扣款)")
     private const val DECIMAL = "(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\\.[0-9]{1,2})?"
-    private val amountWithLabel=Regex("(?:实付(?:金额)?|支付金额|付款金额|交易金额|消费金额|扣款金额|支出金额|消费|扣款|支出)\\s*[:：]?\\s*((?:¥|人民币)?\\s*$DECIMAL)(?![0-9.,])\\s*(?:元|(?=\\s|$|[，,。]))")
+    private val amountWithLabel=Regex("(?:实付(?:金额)?|支付金额|付款金额|交易金额|消费金额|扣款金额|支出金额|申购金额|定投金额|买入金额|消费|扣款|支出|申购|买入)\\s*[:：]?\\s*((?:¥|人民币)?\\s*$DECIMAL)(?![0-9.,])\\s*(?:元|(?=\\s|$|[，,。]))")
     private val currencyAmount=Regex("(?:¥\\s*($DECIMAL)(?![0-9.,])|($DECIMAL)\\s*元)")
     private val merchant=Regex("(?:商户(?:名称)?|交易对方|收款方)\\s*[:：]\\s*([^\\r\\n，,。;；]{2,48})")
     private val transaction=Regex("(?:^|[\\n\\s，,;；])(?:交易单号|交易号|交易订单号)\\s*[:：]\\s*([A-Za-z0-9_-]{4,160})(?![A-Za-z0-9_-])")

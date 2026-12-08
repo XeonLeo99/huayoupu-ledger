@@ -24,6 +24,10 @@ class ChannelSettings(private val context: Context) {
     private val automaticGenerations=java.util.concurrent.ConcurrentHashMap<String,Long>()
     fun captureEnabled()=enabled(Channel.OCR) || automaticEnabled()
     fun notificationEnabled()=preferences.getBoolean("payment_notification_v1",false)
+    fun hideFromRecents()=preferences.getBoolean("hide_from_recents",false)
+    @Synchronized fun setHideFromRecents(enabled:Boolean) { preferences.edit().putBoolean("hide_from_recents",enabled).apply() }
+    fun statusNotification()=preferences.getBoolean("status_notification",false)
+    @Synchronized fun setStatusNotification(enabled:Boolean) { preferences.edit().putBoolean("status_notification",enabled).apply() }
     fun automaticEnabled()=preferences.getBoolean("automatic_enabled",false)
     fun selectedAutoPackages():Set<String> = preferences.getStringSet("auto_apps_v1",emptySet()).orEmpty().toSet()
         .intersect(net.ankio.ledger.core.PaymentApps.entries.map { it.packageName }.toSet())

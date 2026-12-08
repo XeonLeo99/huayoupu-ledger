@@ -65,6 +65,41 @@
 .account-balance-line{grid-column:1;grid-row:2;min-width:0}.account-balance-line>div:first-child{min-width:0;flex:1}.account-balance-line strong{font-size:29px;line-height:1.4;letter-spacing:-.5px;font-weight:750;overflow-wrap:anywhere}.account-balance-line p{font-size:12px;color:#758090;margin:4px 0 12px}.account-detail-actions{grid-column:2;grid-row:1/3;align-self:start;display:flex;flex-direction:column;gap:8px;min-width:84px}.account-detail-actions button{font-size:12px;min-height:36px;padding:7px 13px;border-radius:20px;background:#ffffffb0}.account-detail-actions .reference-primary{background:#41cda5;color:white;box-shadow:none}
 .account-month-totals{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;border-top:1px solid #e7eeeb;padding-top:12px;gap:12px}.account-month-totals>div{font-size:12px;color:#72808b}.account-month-totals b{display:block;font-size:18px;color:var(--ink);margin-top:3px}.account-month-totals>div+div{border-left:1px solid #e2ebe6;padding-left:15px;color:#11ac80}.account-month-totals>div+div b{color:#11ac80}
 .account-detail-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:20px 0 13px}.account-detail-toolbar>button{background:#fff;border-radius:22px;min-height:38px;font-size:12px;font-weight:650;padding:8px 12px;white-space:nowrap}.account-detail-toolbar>div{display:flex;gap:0;background:#fff;border-radius:24px;padding:3px;min-width:0}.account-detail-toolbar [data-account-filter]{min-height:34px;border-radius:20px;padding:5px 10px;font-size:12px;color:#768392;white-space:nowrap}.account-detail-toolbar .active{background:#e0f6eb;color:#0eab80;font-weight:650}
+.account-bank-badge{display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:10px;color:#fff;font-size:16px;font-weight:750;line-height:1;box-shadow:0 2px 6px #0001}
+.account-extra-kinds{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:-6px 0 16px}
+.account-extra-kinds button{display:flex;align-items:center;justify-content:center;gap:6px;min-height:44px;padding:8px 6px;border-radius:14px;background:#f1f3f5;border:1px solid transparent;font-size:12px;font-weight:600;color:#28313d}
+.account-extra-kinds button.selected{background:#e4faf2;border-color:#24d3ab}
+.account-extra-kinds .account-app-symbol{width:20px;height:20px;flex-basis:20px}.account-extra-kinds .account-app-symbol i{font-size:16px}
+.recurring-entry-card{display:flex;align-items:center;width:100%;text-align:left;gap:11px;padding:12px 13px;min-height:58px;margin:0 0 11px;border-radius:16px;background:var(--surface);box-shadow:var(--account-shadow);color:var(--ink)}
+.recurring-entry-icon{display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;flex:0 0 36px;border-radius:10px;background:#e6f7f1;color:#119c77;font-size:17px}
+.recurring-entry-copy{flex:1;min-width:0}.recurring-entry-copy b{display:block;font-size:14px;font-weight:650}.recurring-entry-copy small{display:block;font-size:11px;color:#62756b;margin-top:3px;line-height:1.35}
+.recurring-entry-card>i{font-size:11px;color:#87958e}
+.invest-summary-card{margin:12px 0 2px;padding:14px;background:#fff;border-radius:18px;box-shadow:var(--account-shadow)}
+.invest-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;text-align:left}
+.invest-metrics>div span{display:block;font-size:11px;color:#6a7885}.invest-metrics>div b{display:block;font-size:14px;font-weight:700;margin-top:4px;font-variant-numeric:tabular-nums}.invest-metrics b.income,.valuation-row strong.income{color:#0da97b}.invest-metrics b.loss,.valuation-row strong.loss{color:#c93b3b}
+.invest-valuation-list{margin-top:12px;padding-top:10px;border-top:1px solid #eef3f1}
+.invest-valuation-list h3{font-size:12px;color:#6a7885;margin:0 0 8px;font-weight:650}
+.valuation-row{display:flex;align-items:center;justify-content:space-between;width:100%;text-align:left;padding:9px 10px;border-radius:12px;background:#f7fbf9;margin-bottom:6px;min-height:48px;color:var(--ink)}
+.valuation-row b{display:block;font-size:13px}.valuation-row small{display:block;font-size:11px;color:#6e7c89;margin-top:2px}.valuation-row strong{font-size:14px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.invest-empty-hint{font-size:12px;color:#687484;margin:10px 0 0;line-height:1.45}
+.valuation-mode{margin:8px 0 12px}
+.valuation-ocr-btn{display:flex;align-items:center;justify-content:center;gap:7px;width:100%;min-height:42px;margin:8px 0 4px;padding:8px 12px;border-radius:12px;background:#e6f7f1;color:#0e8d6b;font-size:13px;font-weight:650}
+.pending-valuations-card{margin:0 0 12px;padding:12px 13px;border-radius:16px;background:var(--surface);box-shadow:var(--account-shadow)}
+.pending-val-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:8px}
+.pending-val-head b{font-size:13px;font-weight:650}.pending-val-head small{font-size:11px;color:#62756b}
+.pending-val-row{padding:9px 10px;border-radius:12px;background:#f5f9f7;margin-top:7px}
+.pending-val-info{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px}
+.pending-val-info b{font-size:13px}.pending-val-info strong{font-size:14px;font-variant-numeric:tabular-nums}.pending-val-info strong.income{color:#0da97b}.pending-val-info strong.loss{color:#c93b3b}.pending-val-info small{flex:0 0 100%;font-size:11px;color:#62756b}
+.pending-val-controls{display:flex;align-items:center;gap:6px;margin-top:7px}
+.pending-val-controls select{flex:1;min-width:0;min-height:34px;border:1px solid #dce6e1;border-radius:9px;background:#fff;padding:4px 7px;font-size:12px}
+.pending-val-controls button{min-height:34px;padding:0 11px;border-radius:9px;background:#fff;border:1px solid #dce6e1;font-size:12px;font-weight:600;color:var(--ink)}
+.pending-val-controls button.primary{background:#18bb93;border-color:#18bb93;color:#fff}
+.recurring-list{max-height:48vh;overflow:auto;margin:10px 0}
+.recurring-item{padding:12px;border-radius:14px;background:#f5f9f7;margin-bottom:9px}
+.recurring-item.paused{opacity:.7}
+.recurring-item-main b{display:block;font-size:14px}.recurring-item-main small{display:block;font-size:11px;color:#5e6f67;margin-top:3px;line-height:1.4}
+.recurring-item-actions{display:flex;gap:8px;margin-top:9px}
+.recurring-item-actions button{flex:1;min-height:36px;border-radius:10px;background:#fff;border:1px solid #dce6e1;font-size:12px;font-weight:600;color:var(--ink)}
 .account-day{font-size:12px;font-weight:400;color:#76828c;margin:15px 5px 7px}
 .account-detail-row{display:flex;gap:10px;align-items:center;width:100%;min-height:66px;padding:12px 11px;background:#ffffffd6;border-radius:18px;margin-bottom:7px;text-align:left;color:var(--ink)}.account-detail-row .category-icon{width:39px;height:39px;flex-basis:39px;font-size:19px}.account-detail-row>span:not(.category-icon){min-width:0;flex:1}.account-detail-row b{display:block;font-size:14px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.account-detail-row small{display:block;font-size:11px;color:#748293;margin-top:4px;line-height:1.4}.account-detail-row>strong{font-size:16px;white-space:nowrap}.account-detail-row>strong.income{color:#0da97b}
 .account-detail-footer{position:fixed;bottom:0;left:50%;transform:translateX(-50%);width:min(100%,560px);padding:12px 18px 22px;background:linear-gradient(0deg,#f4f8f7 60%,#f4f8f700);z-index:22}.account-detail-footer button{width:100%;min-height:48px;font-size:15px}

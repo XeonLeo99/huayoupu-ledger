@@ -2,6 +2,8 @@ package net.ankio.ledger.ocr
 
 import android.content.Context
 import android.graphics.Bitmap
+import net.ankio.ledger.core.ParsedWealthSnapshot
+import net.ankio.ledger.core.WealthSnapshotParser
 import java.io.ByteArrayOutputStream
 
 /** One bundled recognizer for capture, import and automatic bookkeeping. */
@@ -10,8 +12,11 @@ class OcrClient(context: Context, private val backend: RecognitionBackend =
         LocalRecognitionClient(context).recognizePrepared(
             image,onPrepared=prepared,stillAllowed=guard,livePaymentAt=liveAt,expenseOnly=expenseOnly,origin=origin)
     }) {
+    private val appContext = context.applicationContext
     suspend fun recognize(bitmap: Bitmap,onPrepared:(ByteArray)->Unit={},stillAllowed:()->Boolean={true}):RecognitionResult =
         recognizePrepared(prepareScreenshot(bitmap),onPrepared,stillAllowed)
+    suspend fun recognizeWealthSnapshot(bitmap: Bitmap, stillAllowed: () -> Boolean = { true }): ParsedWealthSnapshot? =
+        WealthSnapshotParser.parse(LocalRecognitionClient(appContext).recognizeLines(prepareScreenshot(bitmap), stillAllowed))
     suspend fun recognizePrepared(image:ByteArray,onPrepared:(ByteArray)->Unit={},stillAllowed:()->Boolean={true},
         livePaymentAt:Long?=null,expenseOnly:Boolean=false,origin:String=""):RecognitionResult =
         backend.recognize(image,onPrepared,stillAllowed,livePaymentAt,expenseOnly,origin)

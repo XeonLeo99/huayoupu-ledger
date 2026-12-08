@@ -32,18 +32,31 @@ object LedgerCsvImport {
             bytes.write(buffer,0,count)
         }
         val raw=bytes.toByteArray()
-        val text=try {
-            Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(raw)).toString().removePrefix("\uFEFF")
-        } catch(_:java.nio.charset.CharacterCodingException) {
-            // Older Alipay exports are commonly GBK/GB18030 encoded. Keep strict
-            // decoding so a damaged file is rejected instead of creating garbled bills.
-            try {
-                Charset.forName("GB18030").newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-                    .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(raw)).toString()
-            } catch(_:Exception) { throw IllegalArgumentException("CSV 编码须为 UTF-8 或 GBK") }
-        }
+        val text=decodeText(raw)
         return readRows(parse(text))
+    }
+
+    private fun decodeText(raw:ByteArray):String {
+        fun strict(charset:Charset,offset:Int=0):String=charset.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
+            .decode(ByteBuffer.wrap(raw,offset,raw.size-offset)).toString().removePrefix("\uFEFF")
+        return when {
+            raw.size>=3 && raw[0]==0xEF.toByte() && raw[1]==0xBB.toByte() && raw[2]==0xBF.toByte() ->
+                runCatching { strict(Charsets.UTF_8,3) }.getOrElse { throw IllegalArgumentException("CSV UTF-8 编码损坏") }
+            raw.size>=2 && raw[0]==0xFF.toByte() && raw[1]==0xFE.toByte() ->
+                runCatching { strict(Charsets.UTF_16LE,2) }.getOrElse { throw IllegalArgumentException("CSV UTF-16LE 编码损坏") }
+            raw.size>=2 && raw[0]==0xFE.toByte() && raw[1]==0xFF.toByte() ->
+                runCatching { strict(Charsets.UTF_16BE,2) }.getOrElse { throw IllegalArgumentException("CSV UTF-16BE 编码损坏") }
+            else -> try {
+                strict(Charsets.UTF_8)
+            } catch(_:java.nio.charset.CharacterCodingException) {
+                // Older Alipay exports are commonly GBK/GB18030 encoded. Keep strict
+                // decoding so a damaged file is rejected instead of creating garbled bills.
+                try {
+                    strict(Charset.forName("GB18030"))
+                } catch(_:Exception) { throw IllegalArgumentException("CSV 编码须为 UTF-8、GBK 或 UTF-16") }
+            }
+        }
     }
 
     internal fun readRows(rows:List<List<String>>, spreadsheet:Boolean=false):Document {
@@ -61,7 +74,15 @@ object LedgerCsvImport {
         val records=mutableListOf<LedgerRecord>()
         val errors=mutableListOf<RowError>()
         val occurrences=mutableMapOf<String,Int>()
-        for((index,row) in rows.drop(headerIndex+1).withIndex()) {
+        val dataRows=rows.drop(headerIndex+1)
+        var footerStarted=false
+        var totalDataRows=0
+        for((index,row) in dataRows.withIndex()) {
+            if(official!=null && isOfficialFooterRow(row,header.size,footerStarted)) {
+                footerStarted=true
+                continue
+            }
+            totalDataRows++
             try {
                 require(row.size==header.size || spreadsheet && row.size<header.size) { "列数与表头不一致" }
                 val fields=header.mapIndexed { column,key -> key to row.getOrElse(column) { "" } }.toMap()
@@ -87,7 +108,7 @@ object LedgerCsvImport {
             qi -> "钱迹 V10 模板"
             official == OfficialKind.WECHAT -> "微信官方账单 CSV"
             else -> "支付宝官方账单 CSV"
-        }.let { if(spreadsheet)it.replace("CSV","XLSX") else it },records,errors,rows.size-headerIndex-1,official!=null)
+        }.let { if(spreadsheet)it.replace("CSV","XLSX") else it },records,errors,totalDataRows,official!=null)
     }
 
     private fun isOwnHeader(header:List<String>):Boolean =
@@ -103,17 +124,28 @@ object LedgerCsvImport {
         val names=header.map { it.trim().removePrefix("\uFEFF") }.toSet()
         val wechatRequired=setOf("交易时间","交易对方","收/支","当前状态","交易单号")
         if (wechatRequired.all(names::contains) && names.any { it=="金额(元)" || it=="金额（元）" }) return OfficialKind.WECHAT
-        val alipayRequired=setOf("交易时间","交易对方","交易订单号")
-        if (alipayRequired.all(names::contains) && names.any { it=="金额" || it=="金额(元)" || it=="金额（元）" }) return OfficialKind.ALIPAY
+        val hasAlipayTime=names.any { it in setOf("交易时间","交易创建时间","付款时间") }
+        val hasAlipayId=names.any { it in setOf("交易订单号","交易号") }
+        val hasAlipayAmount=names.any { it in setOf("金额","金额(元)","金额（元）") }
+        if ("交易对方" in names && hasAlipayTime && hasAlipayId && hasAlipayAmount) return OfficialKind.ALIPAY
         return null
+    }
+
+    private fun isOfficialFooterRow(row:List<String>,headerSize:Int,footerStarted:Boolean):Boolean {
+        if(row.size>=headerSize)return false
+        if(footerStarted)return true
+        if(row.size!=1)return false
+        val first=row[0].trim()
+        return first.startsWith("---") || Regex("^共\\s*[0-9]+\\s*笔").containsMatchIn(first) ||
+            first.startsWith("已支出") || first.startsWith("已收入") || first.startsWith("导出时间") || first.startsWith("特别提示")
     }
 
     private fun officialRecord(
         f:Map<String,String>, kind:OfficialKind,
         occurrences:MutableMap<String,Int>
     ):LedgerRecord {
-        fun field(vararg names:String)=names.firstNotNullOfOrNull { f[it] }.orEmpty()
-        val time=dateOfficial(field("交易时间"))
+        fun field(vararg names:String)=names.firstNotNullOfOrNull { f[it]?.takeIf(String::isNotBlank) }.orEmpty()
+        val time=dateOfficial(field("交易时间","付款时间","交易创建时间"))
         val rawAmount=field("金额(元)","金额（元）","金额").trim()
         require(rawAmount.isNotBlank()) { "金额为空" }
         val amount=Money.parseCents(rawAmount.removePrefix("+").removePrefix("-"))
@@ -126,12 +158,13 @@ object LedgerCsvImport {
         val status=field("当前状态","交易状态").trim()
         require(status in setOf("支付成功","交易成功","交易完成","收款成功","已收钱","已收款","已到账","转账成功",
             "已转账","朋友已收钱","已存入零钱","等待确认收货")) { "未确认完成或需要单独核对退款" }
-        val transaction=field("交易单号","交易订单号").trim().removePrefix("'").takeUnless { it.isBlank() || it=="/" || it=="-" }
+        val transaction=field("交易单号","交易订单号","交易号").trim().removePrefix("'").takeUnless { it.isBlank() || it=="/" || it=="-" }
         require(transaction==null || transaction.matches(Regex("[A-Za-z0-9_-]{4,160}"))) { "交易单号格式无效" }
         val merchant=field("交易对方","交易对手","商户").trim().ifBlank { "未命名商户" }
-        val category=field("交易类型","交易分类").trim().ifBlank { "其他" }
-        require(listOf("退款","充值","提现","还款","理财").none { it in category }) { "退款或账户内部流转需要单独核对" }
-        val product=field("商品","商品说明").trim().takeUnless { it=="/" }.orEmpty()
+        val category=field("交易类型","交易分类","类型").trim().ifBlank { "其他" }
+        require(listOf("退款","充值","提现","还款").none { it in category }) { "退款或账户内部流转需要单独核对" }
+        val isWealthReview="理财" in category || "基金" in category
+        val product=field("商品","商品说明","商品名称").trim().takeUnless { it=="/" }.orEmpty()
         val remark=field("备注").trim().takeUnless { it=="/" }.orEmpty()
         val note=buildList {
             if(product.isNotBlank()) add("商品：$product")
@@ -143,9 +176,10 @@ object LedgerCsvImport {
         val occurrence=occurrences.getOrDefault(signature,0)
         occurrences[signature]=occurrence+1
         val uid=UUID.nameUUIDFromBytes(("official-csv\u0000$signature\u0000$occurrence").toByteArray()).toString()
+        val reviewReason=if(isWealthReview) "理财/基金交易，请核对或转为账户转账" else ""
         return LedgerRecord(uid=uid,capture=Capture(Source.MANUAL,provider,""),
-            bill=ParsedBill(amount,direction,merchant,category,time,transaction,true,"",true),
-            state=RecordState.POSTED,note=note)
+            bill=ParsedBill(amount,direction,merchant,category,time,transaction,true,reviewReason,true),
+            state=if(isWealthReview) RecordState.REVIEW else RecordState.POSTED,reason=reviewReason,note=note)
     }
 
     private fun dateOfficial(value:String):Long {

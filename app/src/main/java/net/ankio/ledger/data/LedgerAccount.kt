@@ -28,7 +28,7 @@ data class LedgerAccount(
 
     companion object {
         const val MAX_EDITABLE_NAME_LENGTH = 20
-        val KINDS = setOf("bank", "alipay", "wechat", "cash", "custom") + AccountBanks.entries.map { it.kind }
+        val KINDS = setOf("bank", "alipay", "wechat", "cash", "invest", "fund", "custom") + AccountBanks.entries.map { it.kind }
         fun nameKey(name:String):String = java.text.Normalizer.normalize(name,java.text.Normalizer.Form.NFKC)
             // SQLite's UTF-16 binding consumes a leading BOM; compare the visible stored identity.
             .trim { it.isWhitespace() || it=='\uFEFF' }.lowercase(java.util.Locale.ROOT)
@@ -37,13 +37,22 @@ data class LedgerAccount(
 
 /** Stable kind values reuse the existing account/backup schema, including legacy generic cards. */
 object AccountBanks {
-    data class Bank(val kind: String, val label: String, val icon: String)
+    data class Bank(val kind: String, val label: String, val icon: String, val badge: String = "", val color: String = "")
     val entries = listOf(
-        Bank("bank_icbc", "工商银行", "banks/icbc.png"),
-        Bank("bank_abc", "农业银行", "banks/abc.png"),
-        Bank("bank_boc", "中国银行", "banks/boc.png"),
-        Bank("bank_ccb", "建设银行", "banks/ccb.png"),
-        Bank("bank_bocom", "交通银行", "banks/bocom.png"),
+        Bank("bank_icbc", "工商银行", "banks/icbc.png", "工", "#c7000b"),
+        Bank("bank_abc", "农业银行", "banks/abc.png", "农", "#008c75"),
+        Bank("bank_boc", "中国银行", "banks/boc.png", "中", "#b81c22"),
+        Bank("bank_ccb", "建设银行", "banks/ccb.png", "建", "#004b93"),
+        Bank("bank_bocom", "交通银行", "banks/bocom.png", "交", "#003678"),
+        Bank("bank_cmb", "招商银行", "", "招", "#d9252b"),
+        Bank("bank_psbc", "邮储银行", "", "邮", "#007a3d"),
+        Bank("bank_citic", "中信银行", "", "信", "#d61518"),
+        Bank("bank_spdb", "浦发银行", "", "浦", "#0d4a8c"),
+        Bank("bank_cib", "兴业银行", "", "兴", "#005aa9"),
+        Bank("bank_pab", "平安银行", "", "平", "#ea5504"),
+        Bank("bank_cmbc", "民生银行", "", "民", "#0072bc"),
+        Bank("bank_ceb", "光大银行", "", "光", "#6b2d8b"),
+        Bank("bank_cgb", "广发银行", "", "广", "#c8161d"),
     )
 }
 

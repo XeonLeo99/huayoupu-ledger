@@ -54,6 +54,9 @@ const RecordExperience=(()=>{
    const toggle=document.createElement('button');toggle.id='record-reimbursement-switch';toggle.type='button';toggle.className='reference-switch';toggle.setAttribute('role','switch');toggle.setAttribute('aria-label','标记为待报销');toggle.onclick=()=>{const yes=$('reimbursement-yes').getAttribute('aria-pressed')!=='true';document.querySelectorAll('#bill-reimbursement-editor [data-reimbursement]').forEach(b=>b.setAttribute('aria-pressed',String((b.dataset.reimbursement==='true')===yes)));render();remember()};reimbursement.append(toggle);
    const advanced=document.createElement('details');advanced.id='record-supplement';advanced.hidden=true;advanced.innerHTML='<summary>标签与更多信息</summary>';
    [$('bill-labels-editor'),$('review-reason'),$('refund-match'),$('original-message'),editor.querySelector('.editor-tools')].forEach(node=>move(node,advanced));
+   const convertBtn=document.createElement('button');convertBtn.type='button';convertBtn.id='record-convert-transfer';convertBtn.className='sheet-row';convertBtn.textContent='转为账户转账（定投 / 理财转入） ›';
+   convertBtn.onclick=()=>AccountExperience.convertRecord(draft);
+   advanced.append(convertBtn);
    fields.after(advanced);
    const attachment=document.createElement('section');attachment.id='record-attachment';attachment.className='record-attachment';attachment.innerHTML=`<button id="record-original" type="button">${line('paperclip')}<span>原始付款截图</span>${line('right')}</button><div id="record-originals" hidden></div>`;
    advanced.after(attachment);move($('capture-gallery'),$('record-originals'));move(editor.querySelector('.scanner'),$('record-originals'));
@@ -62,6 +65,7 @@ const RecordExperience=(()=>{
   const a=accounts.find(a=>a.uid===draft.accountUid);
   const income=$('direction').dataset.value==='INCOME',isDefault=a&&(a.isDefault||a.isWechatDefault&&draft.paymentProvider==='wechat'||a.isAlipayDefault&&draft.paymentProvider==='alipay');
   $('record-attachment').hidden=income;
+  if($('record-convert-transfer'))$('record-convert-transfer').hidden=!draft.id||income||!!draft.refund;
   const symbol=a?.kind==='wechat'?'<i class="fa-brands fa-weixin record-wechat" aria-hidden="true"></i>':a?AccountExperience.symbol(a):line('card');
   $('record-account').innerHTML='<span class="record-select-surface">'+symbol+`<span class="record-select-value">${escapeText(accountLabel(draft.accountUid))}${isDefault?' (默认)':''}</span>`+line('down')+'</span>';$('record-account').disabled=working;
   const categoryValue=$('category').textContent,categoryIcon=iconForCategory(categoryValue);$('category').innerHTML='<span class="record-select-surface">'+(categoryIcon?icon(categoryIcon):line('bolt'))+`<span class="record-select-value">${escapeText(categoryValue)}</span>`+line('down')+'</span>';

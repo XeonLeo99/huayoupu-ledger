@@ -178,6 +178,28 @@ class LedgerCsvImportTest {
         assertEquals(first.records.single().uid,second.records.single().uid)
     }
 
+    @Test fun classicGbkAndUtf16AlipayCsvWithFooterSummaryImportsCleanly() {
+        val classic="""
+            ------------------------------------------------------------------------------------
+            支付宝交易记录明细查询
+            交易号,商家订单号,交易创建时间,付款时间,类型,交易对方,商品名称,金额（元）,收/支,交易状态,备注
+            20261019001,M001,2026-10-19 12:00:00,2026-10-19 12:01:00,即时到账交易,示例咖啡店,拿铁,28.50,支出,交易成功,
+            ------------------------------------------------------------------------------------
+            共1笔记录
+            已支出:1笔，合计28.50元
+        """.trimIndent().replace("\n","\r\n")
+        val gbkDoc=read(classic.toByteArray(charset("GB18030")))
+        assertEquals("支付宝官方账单 CSV",gbkDoc.format)
+        assertTrue(gbkDoc.errors.toString(),gbkDoc.errors.isEmpty())
+        assertEquals(2850L,gbkDoc.records.single().bill.amountCents)
+        assertEquals("20261019001",gbkDoc.records.single().bill.transactionId)
+
+        val utf16Bytes=byteArrayOf(0xFF.toByte(),0xFE.toByte())+classic.toByteArray(Charsets.UTF_16LE)
+        val utf16Doc=read(utf16Bytes)
+        assertTrue(utf16Doc.errors.toString(),utf16Doc.errors.isEmpty())
+        assertEquals(2850L,utf16Doc.records.single().bill.amountCents)
+    }
+
     @Test fun officialImportKeepsNearPaymentsForReviewUnlessDistinctIdsProveSeparateTransactions() {
         val document=read(("交易时间,交易对方,收/支,金额(元),当前状态,交易单号\n"+
             "2026-10-19 12:01:02,示例快递,支出,23.50,支付成功,WX-11111").toByteArray())
@@ -226,5 +248,21 @@ class LedgerCsvImportTest {
         assertEquals(2,target.all().size)
         // The general format takes its explicit UID rather than constructing a row signature.
         assertEquals(source.uid,read(csv(listOf(source))).records.single().uid)
+    }
+
+    @Test fun alipayWealthRowImportsAsReviewInsteadOfRowError() {
+        val header="交易时间,交易分类,交易对方,对方账号,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注"
+        val row="2026-11-10 09:30:00,投资理财,蚂蚁财富,ant@alipay,沪深300定投,支出,100.00,招商银行,交易成功,202611100001,,定投限额"
+        val document=read("$header\n$row\n".toByteArray())
+        assertTrue(document.errors.isEmpty())
+        assertEquals(1,document.records.size)
+        val imported=document.records.single()
+        assertEquals(RecordState.REVIEW,imported.state)
+        assertEquals(10_000L,imported.bill.amountCents)
+        assertTrue(imported.reason.contains("理财"))
+        val target=store()
+        val result=LedgerCsvImport.apply(target,document)
+        assertEquals(1,result.imported)
+        assertEquals(1,result.review)
     }
 }

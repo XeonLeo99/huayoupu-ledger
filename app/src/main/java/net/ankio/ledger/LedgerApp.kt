@@ -49,6 +49,7 @@ class LedgerApp : Application() {
                 val cents=store.get(to)?.bill?.amountCents
                 tasks.reassignRecord(from,to,if(cents==null)"已记账" else "已记账 ¥${net.ankio.ledger.core.Money.display(cents)}")
             }
+            runCatching { RecurringPlans(store).runDue() }
             screenshots.cleanup();changed();captureQueue.resume()
         }
     }

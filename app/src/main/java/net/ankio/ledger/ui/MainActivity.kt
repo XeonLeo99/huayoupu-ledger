@@ -44,6 +44,7 @@ class MainActivity : Activity() {
     private var ready = false
     private var pendingCaptureRepair=false
     private var pendingRecordId:Long?=null
+    private var pendingWealthAccountUid:String?=null
     private var pendingChannel: ChannelSettings.Channel? = null
     internal val permissionSetup by lazy { PermissionSetupController(this) }
     internal val billReports by lazy { BillReportController(this) }
@@ -161,6 +162,7 @@ class MainActivity : Activity() {
             WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
         outer.requestApplyInsets()
         if (Build.VERSION.SDK_INT >= 33) onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { handleBack() }
+        applyRecentsVisibility()
         requestFeedbackPermission()
         webView.loadUrl("$localOrigin/web/index.html")
         uiScope.launch { ledger.revision.collect { refresh() } }
@@ -169,6 +171,21 @@ class MainActivity : Activity() {
         }
     }
 
+    internal fun applyRecentsVisibility() {
+        val hide = ledger.channels.hideFromRecents()
+        runCatching {
+            getSystemService(android.app.ActivityManager::class.java)?.appTasks?.forEach {
+                it.setExcludeFromRecents(hide)
+            }
+        }
+    }
+    internal fun requestStatusNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 19)
+        }
+    }
     private fun requestFeedbackPermission() {
         if(Build.VERSION.SDK_INT>=36 && ledger.channels.captureEnabled() &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -262,6 +279,8 @@ class MainActivity : Activity() {
     }
     override fun onResume() {
         super.onResume()
+        applyRecentsVisibility()
+        net.ankio.ledger.capture.ServiceStatusNotification.sync(ledger)
         // Restore a previously enabled listener after an update/process stop. No new consent.
         captureRestoreResumed=true;restoreEnabledCapture(++captureRestoreEpoch)
         if(ledger.executionLog.active())ledger.executionLog.event("system","permissions","activity_resumed",net.ankio.ledger.data.RecognitionDiagnostics.permissions(ledger))
@@ -272,6 +291,7 @@ class MainActivity : Activity() {
             else { ledger.channels.set(channel, false); ledger.changed(); message("尚未获得授权，功能未开启") }
         }
         if (::webView.isInitialized) { webView.onResume(); refresh();permissionSetup.resume();resumeCaptureRepair() }
+        ledger.scope.launch { if (runCatching { RecurringPlans(ledger.store).runDue() }.getOrDefault(0) > 0) ledger.changed() }
     }
     override fun onNewIntent(intent:Intent) {
         super.onNewIntent(intent);setIntent(intent)
@@ -312,6 +332,7 @@ class MainActivity : Activity() {
     }
     override fun onSaveInstanceState(outState: Bundle) {
         pendingRecordId?.let { outState.putLong("pendingRecordId",it) }
+        pendingWealthAccountUid?.let { outState.putString("pendingWealthAccountUid", it) }
         savedPageState?.let { outState.putString("pageState", it) }
         pendingChannel?.let { outState.putString("pendingChannel", it.key) }
         permissionSetup.saveState()?.let { outState.putString("permissionSetup",it.toString()) }
@@ -322,6 +343,50 @@ class MainActivity : Activity() {
     fun importImage() {
         if (ledger.importer.state.value == ImageImportState.Working) { message("正在识别，请稍候"); return }
         startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { type="image/*"; addCategory(Intent.CATEGORY_OPENABLE) }, IMAGE_REQUEST)
+    }
+    fun importWealthImage(accountUid: String) {
+        pendingWealthAccountUid = accountUid.trim()
+        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { type="image/*"; addCategory(Intent.CATEGORY_OPENABLE) }, WEALTH_IMAGE_REQUEST)
+    }
+    private fun recognizeWealthScreenshot(uri: Uri, accountUid: String) {
+        uiScope.launch {
+            dispatch("fileOperation", JSONObject.quote("正在识别持仓截图"))
+            try {
+                val parsed = withContext(Dispatchers.IO) {
+                    val bitmap = android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(contentResolver, uri)) { decoder, info, _ ->
+                        val longest = maxOf(info.size.width, info.size.height)
+                        if (longest > 1800) decoder.setTargetSize(maxOf(1, info.size.width * 1800 / longest), maxOf(1, info.size.height * 1800 / longest))
+                        decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                    }
+                    try {
+                        ledger.recognizer.recognizeWealthSnapshot(bitmap)
+                    } finally {
+                        bitmap.recycle()
+                    }
+                }
+                if (parsed == null) {
+                    message("未识别到持有金额或今日盈亏，请手动填写")
+                } else {
+                    val payload = JSONObject()
+                        .put("accountUid", accountUid)
+                        .put("marketValue", parsed.marketValueCents?.let { net.ankio.ledger.core.Money.format(it) } ?: "")
+                        .put("dailyDelta", parsed.dailyDeltaCents?.let {
+                            val sign = if (it < 0) "-" else ""
+                            sign + net.ankio.ledger.core.Money.format(kotlin.math.abs(it))
+                        } ?: "")
+                        .put("summary", parsed.summary)
+                    dispatch("wealthSnapshot", payload.toString())
+                    message("已识别：${parsed.summary}")
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                val msg = (error as? net.ankio.ledger.ocr.RecognitionException)?.userMessage ?: "持仓截图识别失败，请换一张清晰截图重试"
+                message(msg)
+            } finally {
+                dispatch("fileOperation", "null")
+            }
+        }
     }
     fun exportBackup() { startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
         type="application/zip"; addCategory(Intent.CATEGORY_OPENABLE); putExtra(Intent.EXTRA_TITLE,"花有谱完整备份-${java.time.LocalDate.now()}.zip")
@@ -446,6 +511,11 @@ class MainActivity : Activity() {
                 dispatch("navigate", JSONObject.quote("import"))
                 ledger.importer.start(uri)
             }
+            WEALTH_IMAGE_REQUEST -> {
+                val accountUid = pendingWealthAccountUid ?: ""
+                pendingWealthAccountUid = null
+                recognizeWealthScreenshot(uri, accountUid)
+            }
             EXPORT_REQUEST,CSV_GENERAL_REQUEST,CSV_QIANJI_REQUEST -> uiScope.launch {
                 dispatch("fileOperation",JSONObject.quote(if(requestCode==EXPORT_REQUEST)"正在生成完整备份" else "正在导出全部账单"))
                 try {
@@ -519,6 +589,7 @@ class MainActivity : Activity() {
             try { CaptureRuntime.refreshHealth() }
             catch (_: Exception) { ledger.channels.set(channel, false); message("无法启动识别服务，请重新打开应用后开启") }
         }
+        net.ankio.ledger.capture.ServiceStatusNotification.sync(ledger)
         ledger.changed()
     }
     private fun pauseChannel(channel: ChannelSettings.Channel) {
@@ -528,6 +599,7 @@ class MainActivity : Activity() {
             ScreenCaptureService.current?.cancelChannel(channel)
             if(ledger.channels.captureEnabled())CaptureRuntime.refreshHealth() else CaptureRuntime.stopSafely()
         }
+        net.ankio.ledger.capture.ServiceStatusNotification.sync(ledger)
         ledger.changed()
     }
     fun revokeChannel(key: String) {
@@ -681,8 +753,8 @@ class MainActivity : Activity() {
         sheet.showEmbedded(this,null,pageTag="third-party-notices-page")
     }
     override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray) {
-        super.onRequestPermissionsResult(requestCode,permissions,grantResults); refresh()
+        super.onRequestPermissionsResult(requestCode,permissions,grantResults); net.ankio.ledger.capture.ServiceStatusNotification.sync(ledger); refresh()
         if(permissionSetup.active)permissionSetup.resume()
     }
-    companion object { const val OPEN_RECORD="net.ankio.ledger.OPEN_RECORD";const val IMAGE_REQUEST=10; const val EXPORT_REQUEST=11; const val RESTORE_REQUEST=12; const val DIAGNOSTICS_REQUEST=13;const val CSV_GENERAL_REQUEST=14;const val CSV_QIANJI_REQUEST=15;const val CSV_IMPORT_REQUEST=16 }
+    companion object { const val OPEN_RECORD="net.ankio.ledger.OPEN_RECORD";const val IMAGE_REQUEST=10; const val EXPORT_REQUEST=11; const val RESTORE_REQUEST=12; const val DIAGNOSTICS_REQUEST=13;const val CSV_GENERAL_REQUEST=14;const val CSV_QIANJI_REQUEST=15;const val CSV_IMPORT_REQUEST=16;const val WEALTH_IMAGE_REQUEST=18 }
 }

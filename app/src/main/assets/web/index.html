@@ -274,6 +274,21 @@
      <p>从支持的支付、外卖和银行应用的通知补记扣款，确认后入账。</p>
      <p class="payment-note" role="status" data-channel-info="notification"><span class="permission">已关闭 · 交易通知</span></p>
     </section>
+    <section class="card payment-settings runtime-settings" aria-label="后台运行与隐藏">
+     <h2>后台隐藏与状态栏</h2>
+     <p>开启无障碍或自动识别后，可隐藏最近任务卡片并在顶部状态栏保留运行图标。</p>
+     <div class="runtime-setting-rows">
+      <div class="runtime-setting-row">
+       <div class="runtime-setting-copy"><b>在最近任务中隐藏</b><small>从系统后台任务列表隐藏，可从桌面或通知栏返回</small></div>
+       <button aria-checked="false" aria-label="在最近任务中隐藏" class="switch off" id="toggle-hide-recents" data-runtime-pref="hideFromRecents" role="switch"></button>
+      </div>
+      <div class="runtime-setting-row">
+       <div class="runtime-setting-copy"><b>顶部状态栏常驻图标</b><small>服务运行时在顶部状态栏显示图标，点击可直达应用</small></div>
+       <button aria-checked="false" aria-label="顶部状态栏常驻图标" class="switch off" id="toggle-status-notif" data-runtime-pref="statusNotification" role="switch"></button>
+      </div>
+     </div>
+     <p class="payment-note" id="runtime-status-label" role="status">开启无障碍后，推荐同时打开以上两项防误划关闭</p>
+    </section>
     <section class="shake">
      <svg aria-label="摇动手机识别消费" class="shake-illustration" fill="none" role="img" viewbox="0 0 150 125">
       <path d="M94 10C119 12 133 31 132 54" stroke="#dce8ff" stroke-linecap="round" stroke-width="5">

@@ -94,6 +94,7 @@ open class ScreenCaptureService:AccessibilityService() {
         current=this
         CaptureRuntime.attach(this)
         CaptureRuntime.refreshHealth()
+        ServiceStatusNotification.sync(this)
         // The OS may rebind accessibility while our Activity is closed after reclaiming
         // the process. Restore only previously enabled capture, without requiring an app visit.
         connectionRestore?.cancel()
@@ -352,6 +353,7 @@ open class ScreenCaptureService:AccessibilityService() {
         ledger.captureHealth.suspendForMissingPermission()
         CaptureRuntime.detach(this)
         if(current===this)current=null
+        ServiceStatusNotification.sync(this)
         ledger.changed()
     }
     override fun onUnbind(intent:Intent?):Boolean { releaseConnection();return super.onUnbind(intent) }

@@ -13,7 +13,9 @@ data class ValidatedBackup(val records: List<LedgerRecord>, val channels: Map<Ch
     val histories:Map<String,List<RestoredCaptureHistory>> = emptyMap(),
     val reimbursement: JSONObject? = null, val defaultAccountUid:String? = null,
     val channelDefaultAccounts:Map<String,String> = emptyMap(),
-    val transfers:List<AccountTransfer> = emptyList())
+    val transfers:List<AccountTransfer> = emptyList(),
+    val valuations:List<AccountValuation> = emptyList(),
+    val recurringPlans:List<RecurringPlan> = emptyList())
 
 object LedgerBackup {
     const val MAX_BYTES = 16 * 1024 * 1024
@@ -55,7 +57,7 @@ object LedgerBackup {
     }
     fun encode(store: LedgerStore, channels: ChannelSettings): String = synchronized(store) {
         val records=store.all()
-        val root=JSONObject(encode(records, channels, store.accounts(), store.customCategories(),store.defaultAccount()?.uid,store.channelDefaultAccounts(),AccountTransfers(store).list()))
+        val root=JSONObject(encode(records, channels, store.accounts(), store.customCategories(),store.defaultAccount()?.uid,store.channelDefaultAccounts(),AccountTransfers(store).list(),AccountValuations(store).list(),RecurringPlans(store).list()))
         val histories=JSONObject()
         val grouped=store.captureHistories()
         var imageBytes=0L
@@ -89,7 +91,7 @@ object LedgerBackup {
         var successful=false
         db.beginTransaction()
         try {
-            val count=store.mergeRestored(backup.records,backup.accounts,backup.categories,backup.transfers)
+            val count=store.mergeRestored(backup.records,backup.accounts,backup.categories,backup.transfers,backup.valuations,backup.recurringPlans)
             if(!hadAccounts) {
                 if(backup.defaultAccountUid!=null)store.setDefaultAccount(backup.defaultAccountUid)
                 backup.channelDefaultAccounts.forEach { (channel,uid)->store.setChannelDefaultAccount(channel,uid) }
@@ -118,7 +120,8 @@ object LedgerBackup {
 
     fun encode(records: List<LedgerRecord>, channels: ChannelSettings,
                accounts: List<LedgerAccount> = emptyList(), categories: List<CustomCategory> = emptyList(), defaultAccountUid:String? = null,
-               channelDefaultAccounts:Map<String,String> = emptyMap(), transfers:List<AccountTransfer> = emptyList()): String {
+               channelDefaultAccounts:Map<String,String> = emptyMap(), transfers:List<AccountTransfer> = emptyList(),
+               valuations:List<AccountValuation> = emptyList(), recurringPlans:List<RecurringPlan> = emptyList()): String {
         validateChannelDefaults(channelDefaultAccounts,accounts)
         val settings = JSONObject()
         ChannelSettings.Channel.entries.forEach { settings.put(it.key, channels.enabled(it)) }
@@ -164,10 +167,31 @@ object LedgerBackup {
                 .put("fromEffect",AccountTransfers.effect(from.type,value.amountCents,true))
                 .put("toEffect",AccountTransfers.effect(to.type,value.amountCents,false)))
         }
-        return JSONObject().put("format", "simple-ledger").put("version", 8)
+        val valuationArray=JSONArray()
+        valuations.forEach { value ->
+            value.validate()
+            requireNotNull(accountsByUid[value.accountUid]) { "盈亏关联账户不存在" }
+            valuationArray.put(JSONObject().put("uid",value.uid).put("accountUid",value.accountUid)
+                .put("date",value.date).put("deltaCents",value.deltaCents)
+                .put("balanceAfterCents",value.balanceAfterCents).put("note",value.note).put("createdAt",value.createdAt))
+        }
+        val planArray=JSONArray()
+        recurringPlans.forEach { plan ->
+            plan.validate()
+            requireNotNull(accountsByUid[plan.fromUid]) { "定投扣款账户不存在" }
+            if(plan.kind==RecurringKind.TRANSFER)requireNotNull(accountsByUid[plan.toUid]) { "定投转入账户不存在" }
+            planArray.put(JSONObject().put("uid",plan.uid).put("name",plan.name).put("kind",plan.kind.name)
+                .put("fromUid",plan.fromUid).put("toUid",plan.toUid?:JSONObject.NULL).put("category",plan.category)
+                .put("amountCents",plan.amountCents).put("frequency",plan.frequency.name).put("dayValue",plan.dayValue)
+                .put("nextRunDate",plan.nextRunDate).put("skipWeekend",plan.skipWeekend).put("autoPost",plan.autoPost)
+                .put("enabled",plan.enabled).put("lastRunDate",plan.lastRunDate?:JSONObject.NULL).put("note",plan.note)
+                .put("matchByNotification",plan.matchByNotification).put("matchKeywords",plan.matchKeywords))
+        }
+        return JSONObject().put("format", "simple-ledger").put("version", 9)
             .put("channels", settings).put("records", array).put("accounts", accountArray)
             .put("customCategories", custom).put("defaultAccountUid",defaultAccountUid?:JSONObject.NULL)
-            .put("channelDefaultAccounts",JSONObject(channelDefaultAccounts)).put("transfers",transferArray).toString(2)
+            .put("channelDefaultAccounts",JSONObject(channelDefaultAccounts)).put("transfers",transferArray)
+            .put("valuations",valuationArray).put("recurringPlans",planArray).toString(2)
     }
 
     private fun validateChannelDefaults(defaults:Map<String,String>,accounts:List<LedgerAccount>) {
@@ -193,7 +217,7 @@ object LedgerBackup {
     /** Reuse the legacy schema validation for ZIP metadata, whose image bytes live separately. */
     internal fun decodeMetadata(root: JSONObject): ValidatedBackup {
         val version = root.get("version")
-        require(root.get("format") == "simple-ledger" && version is Int && version in 1..8) { "备份格式或版本不支持" }
+        require(root.get("format") == "simple-ledger" && version is Int && version in 1..9) { "备份格式或版本不支持" }
         val array = root.getJSONArray("records")
         require(array.length() <= 100_000) { "备份记录过多" }
         val uids = mutableSetOf<String>()
@@ -339,7 +363,43 @@ object LedgerBackup {
                 }
             }
         }
+        val valuations=if(version>=9 && root.has("valuations")) {
+            val values=root.getJSONArray("valuations")
+            require(values.length()<=100_000) { "备份盈亏记录过多" }
+            val seen=mutableSetOf<String>()
+            (0 until values.length()).map { index ->
+                val obj=values.getJSONObject(index)
+                fun num(key:String):Long { val v=obj.get(key);require(v is Int || v is Long);return (v as Number).toLong() }
+                fun str(key:String):String=obj.get(key) as? String ?: error("盈亏字段格式错误：$key")
+                AccountValuation(str("uid"),str("accountUid"),str("date"),num("deltaCents"),num("balanceAfterCents"),str("note"),num("createdAt")).also {
+                    it.validate();require(seen.add(it.uid)) { "盈亏记录标识重复" }
+                    val acc=requireNotNull(accountsByUid[it.accountUid]) { "盈亏关联账户不存在" }
+                    require(acc.type==AccountType.ASSET) { "仅资产账户支持盈亏记录" }
+                }
+            }
+        } else emptyList()
+        val recurringPlans=if(version>=9 && root.has("recurringPlans")) {
+            val values=root.getJSONArray("recurringPlans")
+            require(values.length()<=10_000) { "备份定投计划过多" }
+            val seen=mutableSetOf<String>()
+            (0 until values.length()).map { index ->
+                val obj=values.getJSONObject(index)
+                fun num(key:String):Long { val v=obj.get(key);require(v is Int || v is Long);return (v as Number).toLong() }
+                fun str(key:String):String=obj.get(key) as? String ?: error("定投字段格式错误：$key")
+                fun bool(key:String)=obj.get(key) as? Boolean ?: error("定投开关格式错误：$key")
+                RecurringPlan(str("uid"),str("name"),RecurringKind.valueOf(str("kind")),str("fromUid"),
+                    if(obj.isNull("toUid"))null else str("toUid"),str("category"),num("amountCents"),
+                    RecurringFrequency.valueOf(str("frequency")),num("dayValue").toInt(),str("nextRunDate"),
+                    bool("skipWeekend"),bool("autoPost"),bool("enabled"),
+                    if(obj.isNull("lastRunDate"))null else str("lastRunDate"),str("note"),
+                    obj.optBoolean("matchByNotification",false),obj.optString("matchKeywords","")).also {
+                    it.validate();require(seen.add(it.uid)) { "定投计划标识重复" }
+                    requireNotNull(accountsByUid[it.fromUid]) { "定投扣款账户不存在" }
+                    if(it.kind==RecurringKind.TRANSFER)requireNotNull(accountsByUid[it.toUid]) { "定投转入账户不存在" }
+                }
+            }
+        } else emptyList()
         val reimbursement=if(root.has("reimbursement"))ReimbursementStore.validateBackup(root.getJSONObject("reimbursement"),records) else null
-        return ValidatedBackup(records, channels, accounts, categories,histories,reimbursement,defaultAccountUid,channelDefaultAccounts,transfers)
+        return ValidatedBackup(records, channels, accounts, categories,histories,reimbursement,defaultAccountUid,channelDefaultAccounts,transfers,valuations,recurringPlans)
     }
 }
