@@ -82,18 +82,22 @@ internal object PaymentBillFile {
         return output.toByteArray()
     }
 
-    private fun resolveSheet(files:Map<String,ByteArray>):ByteArray {
+    private fun resolveSheet(files:Map<String,ByteArray>):Pair<ByteArray,Boolean> {
         val workbook=files["xl/workbook.xml"]
         val rels=files["xl/_rels/workbook.xml.rels"]
-        if(workbook!=null && rels!=null) {
+        var date1904=false
+        if(workbook!=null) {
             var firstRelId:String?=null
             parse(workbook) { xml ->
-                if(xml.name=="sheet" && firstRelId==null) {
+                if(xml.name=="workbookPr") {
+                    val v=xml.getAttributeValue(null,"date1904")
+                    if(v=="1" || v.equals("true",ignoreCase=true))date1904=true
+                } else if(xml.name=="sheet" && firstRelId==null) {
                     firstRelId=xml.getAttributeValue("http://schemas.openxmlformats.org/officeDocument/2006/relationships","id")
                         ?: (0 until xml.attributeCount).firstOrNull { xml.getAttributeName(it).let { name -> name=="id" || name.endsWith(":id") } }?.let(xml::getAttributeValue)
                 }
             }
-            if(firstRelId!=null) {
+            if(firstRelId!=null && rels!=null) {
                 var target:String?=null
                 parse(rels) { xml ->
                     if(xml.name=="Relationship" && target==null && xml.getAttributeValue(null,"Id")==firstRelId) {
@@ -104,13 +108,14 @@ internal object PaymentBillFile {
                     val clean=normalizePath(raw)
                     if(clean.startsWith("xl/"))clean else normalizePath("xl/$clean")
                 }
-                if(resolved!=null)files[resolved]?.let { return it }
+                if(resolved!=null)files[resolved]?.let { return it to date1904 }
             }
         }
-        return files["xl/worksheets/sheet1.xml"]
+        val fallback=files["xl/worksheets/sheet1.xml"]
             ?: files.entries.filter { it.key.startsWith("xl/worksheets/") && it.key.endsWith(".xml") }
                 .minByOrNull { it.key }?.value
             ?: throw IllegalArgumentException("XLSX 缺少账单工作表")
+        return fallback to date1904
     }
 
     private fun spreadsheet(files:Map<String,ByteArray>):LedgerCsvImport.Document {
@@ -124,7 +129,7 @@ internal object PaymentBillFile {
             }
         }
         val rows=mutableListOf<List<String>>()
-        val sheet=resolveSheet(files)
+        val (sheet,date1904)=resolveSheet(files)
         var row:MutableList<String>?=null
         var expanded=0L
         val cellReference=Regex("([A-Z]{1,2})[0-9]+")
@@ -155,7 +160,7 @@ internal object PaymentBillFile {
                 }
             }
         }
-        return LedgerCsvImport.readRows(rows.filter { rowCells -> rowCells.any(String::isNotBlank) },spreadsheet=true)
+        return LedgerCsvImport.readRows(rows.filter { rowCells -> rowCells.any(String::isNotBlank) },spreadsheet=true,date1904=date1904)
     }
 
     private fun parse(bytes:ByteArray,onTag:(XmlPullParser)->Unit) {
@@ -178,7 +183,8 @@ internal object PaymentBillFile {
                 XmlPullParser.END_DOCUMENT -> throw IllegalArgumentException("XLSX 内容不完整")
                 XmlPullParser.END_TAG -> if(xml.depth==depth)break
                 XmlPullParser.START_TAG -> {
-                    if(xml.name=="f")hasFormula=true
+                    if(xml.name=="rPh") skipSubtree(xml)
+                    else if(xml.name=="f")hasFormula=true
                     else if(xml.name==tag) {
                         val value=xml.nextText()
                         if(value.isNotEmpty())hasCachedValue=true
@@ -188,6 +194,14 @@ internal object PaymentBillFile {
                 }
             }
             require(!hasFormula || hasCachedValue) { "账单 XLSX 包含未计算的公式，请先另存为数值或导入原始文件" }
+        }
+    }
+
+    private fun skipSubtree(xml:XmlPullParser) {
+        val targetDepth=xml.depth
+        while(true)when(xml.next()) {
+            XmlPullParser.END_DOCUMENT -> throw IllegalArgumentException("XLSX 内容不完整")
+            XmlPullParser.END_TAG -> if(xml.depth==targetDepth)return
         }
     }
 }

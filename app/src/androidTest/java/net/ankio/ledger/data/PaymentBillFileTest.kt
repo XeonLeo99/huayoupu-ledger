@@ -79,4 +79,31 @@ class PaymentBillFileTest {
         }
         assertThrows(IllegalArgumentException::class.java) { PaymentBillFile.read(uncached.toByteArray().inputStream()) }
     }
+
+    @Test fun wechatXlsxSupportsExcelSerialDatesIsoUnpaddedTimestampsAndFloatAmounts() {
+        val headers=listOf("交易时间","交易对方","收/支","金额(元)","当前状态","交易单号","备注")
+        val output=ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(output).use { zip ->
+            fun entry(name:String,text:String) {
+                zip.putNextEntry(java.util.zip.ZipEntry(name));zip.write(text.toByteArray());zip.closeEntry()
+            }
+            val header=headers.joinToString("") { """<c t="inlineStr"><is><t>$it</t></is></c>""" }
+            // Excel serial 46336.3958333333 == 2026-11-10 09:30:00 local time
+            val row1="""<c><v>46336.3958333333</v></c><c t="inlineStr"><is><t>瑞幸咖啡</t></is></c><c t="inlineStr"><is><t>支出</t></is></c><c><v>18.599999999999998</v></c><c t="inlineStr"><is><t>支付成功</t></is></c><c t="inlineStr"><is><t>4200000001</t></is></c>"""
+            val row2="""<c t="d"><v>2026-12-08T14:30:00.000</v></c><c t="inlineStr"><is><t>转入商户</t></is></c><c t="inlineStr"><is><t>收入</t></is></c><c><v>99.5</v></c><c t="inlineStr"><is><t>已转入零钱</t></is></c><c t="inlineStr"><is><t>4200000002</t></is></c>"""
+            val row3="""<c t="inlineStr"><is><t>2026/12/8 9:05:00</t></is></c><c t="inlineStr"><is><t>早餐店</t></is></c><c t="inlineStr"><is><t>支出</t></is></c><c t="inlineStr"><is><t>￥8.00</t></is></c><c t="inlineStr"><is><t>支付成功</t></is></c><c t="inlineStr"><is><t>4200000003</t></is></c>"""
+            val preamble=(1..15).joinToString("") { """<row><c t="inlineStr"><is><t>微信账单说明第${it}行</t></is></c></row>""" }
+            entry("xl/worksheets/sheet1.xml","<worksheet><sheetData>$preamble<row>$header</row><row>$row1</row><row>$row2</row><row>$row3</row></sheetData></worksheet>")
+        }
+        val document=PaymentBillFile.read(output.toByteArray().inputStream())
+        assertEquals("微信官方账单 XLSX",document.format)
+        assertTrue(document.errors.toString(),document.errors.isEmpty())
+        assertEquals(3,document.records.size)
+        val expectedSerialAt=java.time.LocalDateTime.of(2026,11,10,9,30,0)
+            .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        assertEquals(expectedSerialAt,document.records[0].bill.occurredAt)
+        assertEquals(1860L,document.records[0].bill.amountCents)
+        assertEquals(9950L,document.records[1].bill.amountCents)
+        assertEquals(800L,document.records[2].bill.amountCents)
+    }
 }

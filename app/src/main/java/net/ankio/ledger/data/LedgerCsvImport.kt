@@ -3,11 +3,18 @@ package net.ankio.ledger.data
 import net.ankio.ledger.core.*
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 import java.text.ParsePosition
 import java.text.SimpleDateFormat
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.ResolverStyle
 import java.util.Locale
 import java.util.UUID
 
@@ -59,7 +66,7 @@ object LedgerCsvImport {
         }
     }
 
-    internal fun readRows(rows:List<List<String>>, spreadsheet:Boolean=false):Document {
+    internal fun readRows(rows:List<List<String>>, spreadsheet:Boolean=false, date1904:Boolean=false):Document {
         require(rows.isNotEmpty()) { "CSV 没有表头" }
         // Official WeChat exports contain explanatory rows before the header. Find the
         // first known schema instead of assuming row 1 is the header.
@@ -89,7 +96,7 @@ object LedgerCsvImport {
                 val normalized=if(official!=null) fields else fields.mapValues { (_,value) -> unescape(value) }
                 val record=when {
                     own -> generalRecord(normalized)
-                    official!=null -> officialRecord(normalized,official,occurrences)
+                    official!=null -> officialRecord(normalized,official,occurrences,spreadsheet,date1904)
                     else -> {
                     // The file may reorder columns; identity follows the known schema's order.
                     val signature=qianji.joinToString("") { key -> normalized.getValue(key).let { "${it.length}:$it" } }
@@ -142,13 +149,18 @@ object LedgerCsvImport {
 
     private fun officialRecord(
         f:Map<String,String>, kind:OfficialKind,
-        occurrences:MutableMap<String,Int>
+        occurrences:MutableMap<String,Int>,
+        spreadsheet:Boolean=false,
+        date1904:Boolean=false,
     ):LedgerRecord {
-        fun field(vararg names:String)=names.firstNotNullOfOrNull { f[it]?.takeIf(String::isNotBlank) }.orEmpty()
-        val time=dateOfficial(field("交易时间","付款时间","交易创建时间"))
+        fun field(vararg names:String)=names.firstNotNullOfOrNull { f[it]?.replace("\u00A0"," ")?.takeIf(String::isNotBlank) }.orEmpty()
+        val time=dateOfficial(field("交易时间","付款时间","交易创建时间"), date1904)
         val rawAmount=field("金额(元)","金额（元）","金额").trim()
         require(rawAmount.isNotBlank()) { "金额为空" }
-        val amount=Money.parseCents(rawAmount.removePrefix("+").removePrefix("-"))
+        val unsignedAmount=rawAmount.removePrefix("+").removePrefix("-").trim()
+            .removePrefix("¥").removePrefix("￥").removePrefix("人民币").trim()
+        val amount=(Money.parseCents(unsignedAmount)
+            ?: if(spreadsheet) parseSpreadsheetFloatCents(unsignedAmount) else null)
             ?.takeIf { it>0 } ?: throw IllegalArgumentException("交易金额无效")
         val direction=when (field("收/支","收/付款","收支").trim()) {
             "支出","付款" -> Direction.EXPENSE
@@ -157,7 +169,7 @@ object LedgerCsvImport {
         }
         val status=field("当前状态","交易状态").trim()
         require(status in setOf("支付成功","交易成功","交易完成","收款成功","已收钱","已收款","已到账","转账成功",
-            "已转账","朋友已收钱","已存入零钱","等待确认收货")) { "未确认完成或需要单独核对退款" }
+            "已转账","朋友已收钱","对方已收钱","对方已收款","已存入零钱","已转入零钱","转账已到账","已入账","等待确认收货")) { "未确认完成或需要单独核对退款" }
         val transaction=field("交易单号","交易订单号","交易号").trim().removePrefix("'").takeUnless { it.isBlank() || it=="/" || it=="-" }
         require(transaction==null || transaction.matches(Regex("[A-Za-z0-9_-]{4,160}"))) { "交易单号格式无效" }
         val merchant=field("交易对方","交易对手","商户").trim().ifBlank { "未命名商户" }
@@ -182,13 +194,57 @@ object LedgerCsvImport {
             state=if(isWealthReview) RecordState.REVIEW else RecordState.POSTED,reason=reviewReason,note=note)
     }
 
-    private fun dateOfficial(value:String):Long {
-        val cleaned=value.trim()
-        for(pattern in listOf("yyyy-MM-dd HH:mm:ss","yyyy-MM-dd HH:mm","yyyy/MM/dd HH:mm:ss","yyyy/MM/dd HH:mm")) {
-            val format=SimpleDateFormat(pattern,Locale.ROOT).apply { isLenient=false }
-            val position=ParsePosition(0)
-            val parsed=format.parse(cleaned,position)
-            if(parsed!=null && position.index==cleaned.length && format.format(parsed)==cleaned && parsed.time in 1..4_102_444_800_000L)return parsed.time
+    private fun parseSpreadsheetFloatCents(value:String):Long? {
+        val clean=value.replace(",","")
+        if(!Regex("[0-9]+\\.[0-9]{3,20}").matches(clean))return null
+        val cents=runCatching {
+            BigDecimal(clean).setScale(2, RoundingMode.HALF_UP).movePointRight(2).longValueExact()
+        }.getOrNull() ?: return null
+        return cents.takeIf { it in 1..Money.MAX_CENTS }
+    }
+
+    private val officialTimeFormatters by lazy {
+        listOf(
+            "uuuu-M-d H:mm:ss", "uuuu-M-d H:mm",
+            "uuuu/M/d H:mm:ss", "uuuu/M/d H:mm",
+            "uuuu.M.d H:mm:ss", "uuuu.M.d H:mm",
+        ).map { DateTimeFormatter.ofPattern(it, Locale.ROOT).withResolverStyle(ResolverStyle.STRICT) }
+    }
+    private val officialDateFormatters by lazy {
+        listOf("uuuu-M-d", "uuuu/M/d", "uuuu.M.d")
+            .map { DateTimeFormatter.ofPattern(it, Locale.ROOT).withResolverStyle(ResolverStyle.STRICT) }
+    }
+
+    private fun dateOfficial(value:String, date1904:Boolean=false):Long {
+        val raw=value.replace('\u00A0',' ').replace('：',':').trim().removePrefix("'").trim()
+        // Excel serial date-time (numeric cell <v>46336.3958333333</v>)
+        if(Regex("[0-9]{5}(?:\\.[0-9]+)?").matches(raw)) {
+            val serial=raw.toDoubleOrNull()
+            if(serial!=null && serial in 25_000.0..80_000.0) {
+                val wholeDays=kotlin.math.floor(serial).toLong()
+                val seconds=kotlin.math.round((serial-wholeDays)*86_400.0).toLong()
+                val baseDate=if(date1904) LocalDate.of(1904,1,1) else LocalDate.of(1899,12,30)
+                val millis=baseDate.plusDays(wholeDays).atStartOfDay().plusSeconds(seconds)
+                    .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+                if(millis in 1..4_102_444_800_000L)return millis
+            }
+        }
+        val normalized=raw
+            .replace(Regex("(\\d{4})年(\\d{1,2})月(\\d{1,2})日?"), "$1-$2-$3")
+            .replace(Regex("(?<=\\d)[Tt](?=\\d)"), " ")
+            .replace(Regex("\\.[0-9]{1,9}(?:[Zz]|[+-][0-9]{2}:?[0-9]{2})?$"), "")
+            .replace(Regex("(?:[Zz]|[+-][0-9]{2}:[0-9]{2})$"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        for(formatter in officialTimeFormatters) {
+            val parsed=runCatching { LocalDateTime.parse(normalized, formatter) }.getOrNull() ?: continue
+            val millis=parsed.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            if(millis in 1..4_102_444_800_000L)return millis
+        }
+        for(formatter in officialDateFormatters) {
+            val parsed=runCatching { LocalDate.parse(normalized, formatter) }.getOrNull() ?: continue
+            val millis=parsed.atTime(12, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            if(millis in 1..4_102_444_800_000L)return millis
         }
         throw IllegalArgumentException("交易时间格式不支持")
     }
