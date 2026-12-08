@@ -859,6 +859,7 @@ class LedgerWebBridge(private val activity: MainActivity) {
     @JavascriptInterface
     fun setStatusNotification(enabled:Boolean):String = try {
         app.channels.setStatusNotification(enabled)
+        net.ankio.ledger.capture.ServiceStatusNotification.sync(app)
         onMain {
             if(enabled)activity.requestStatusNotificationPermission()
             net.ankio.ledger.capture.ServiceStatusNotification.sync(app)

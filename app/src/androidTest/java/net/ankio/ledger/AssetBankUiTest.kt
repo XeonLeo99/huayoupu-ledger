@@ -178,26 +178,38 @@ class AssetBankUiTest {
                 assertFalse("!/(OCR|识别模型|API Key|远端|云端)/i.test(...) must hold",
                     web.value("Boolean(/(OCR|识别模型|API Key|远端|云端)/i.test(document.querySelector('#settings').textContent))") == "true")
 
+                fun waitUntil(check: () -> Boolean) {
+                    val deadline = android.os.SystemClock.elapsedRealtime() + 5_000
+                    while (!check() && android.os.SystemClock.elapsedRealtime() < deadline) {
+                        android.os.SystemClock.sleep(50)
+                    }
+                    assertTrue(check())
+                }
+
                 web.run("document.querySelector('#toggle-hide-recents').click()")
                 web.await("document.querySelector('#toggle-hide-recents').getAttribute('aria-checked')==='true'")
                 assertTrue(app.channels.hideFromRecents())
-                val hiddenFlag = activityManager.appTasks.any {
-                    (it.taskInfo.baseIntent.flags and Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS) != 0
+                waitUntil {
+                    activityManager.appTasks.any {
+                        (it.taskInfo.baseIntent.flags and Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS) != 0
+                    }
                 }
-                assertTrue("Expected AppTask to have FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS", hiddenFlag)
 
                 web.run("document.querySelector('#toggle-hide-recents').click()")
                 web.await("document.querySelector('#toggle-hide-recents').getAttribute('aria-checked')==='false'")
                 assertFalse(app.channels.hideFromRecents())
-                assertTrue(activityManager.appTasks.none {
-                    (it.taskInfo.baseIntent.flags and Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS) != 0
-                })
+                waitUntil {
+                    activityManager.appTasks.none {
+                        (it.taskInfo.baseIntent.flags and Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS) != 0
+                    }
+                }
 
                 web.run("document.querySelector('#toggle-status-notif').click()")
                 web.await("document.querySelector('#toggle-status-notif').getAttribute('aria-checked')==='true'")
                 assertTrue(app.channels.statusNotification())
                 if (manager.areNotificationsEnabled()) {
                     assertTrue(ServiceStatusNotification.publish(app, accessibilityConnected = true, notificationRunning = false))
+                    waitUntil { manager.activeNotifications.any { it.id == ServiceStatusNotification.NOTIFICATION_ID } }
                     val active = manager.activeNotifications.firstOrNull { it.id == ServiceStatusNotification.NOTIFICATION_ID }?.notification
                     assertNotNull(active)
                     assertTrue(active!!.flags and Notification.FLAG_ONGOING_EVENT != 0)
@@ -208,7 +220,7 @@ class AssetBankUiTest {
                     // Turn off toggle -> sync cancels status notification cleanly.
                     web.run("document.querySelector('#toggle-status-notif').click()")
                     web.await("document.querySelector('#toggle-status-notif').getAttribute('aria-checked')==='false'")
-                    assertTrue(manager.activeNotifications.none { it.id == ServiceStatusNotification.NOTIFICATION_ID })
+                    waitUntil { manager.activeNotifications.none { it.id == ServiceStatusNotification.NOTIFICATION_ID } }
                 }
             }
         } finally {
